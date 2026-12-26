@@ -265,8 +265,14 @@ def test_api_basic_and_no_secret_leaks(api_env):
         assert client.get("/api/health").json()["ok"] is True
         html = client.get("/").text
         assert "Bardin Chat" in html and "Запустить агента" in html
-        assert client.get("/static/app.js").status_code == 200
+        js = client.get("/static/app.js")
+        assert js.status_code == 200
+        assert int(js.headers["content-length"]) == len(js.content)
         assert client.get("/static/styles.css").status_code == 200
+        assert client.get("/static/favicon.svg").status_code == 200
+        # 204 must never carry a body (otherwise uvicorn raises Content-Length mismatch).
+        favicon = client.get("/favicon.ico")
+        assert favicon.status_code == 204 and favicon.content == b""
 
         state = client.get("/api/state")
         assert state.status_code == 200

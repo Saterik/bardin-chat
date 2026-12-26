@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -158,7 +158,9 @@ def create_app(settings: Settings | None = None, runtime: AppRuntime | None = No
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():
-        return JSONResponse({}, status_code=204)
+        # 204 must have an empty body: sending a body without Content-Length
+        # makes uvicorn/httptools raise "Response content longer than Content-Length".
+        return Response(status_code=204)
 
     @app.get("/api/health")
     def health():
