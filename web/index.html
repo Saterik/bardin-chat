@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bardin Chat — AI-агент поиска экспертов</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">B</div>
+        <div>
+          <h1>Bardin Chat</h1>
+          <p>AI-агент поиска экспертов</p>
+        </div>
+      </div>
+
+      <div class="side-head">
+        <span class="side-label">Ниши</span>
+        <div class="side-head-actions">
+          <button class="link-btn" id="btn-run-all" title="Запустить агентов во всех включённых нишах (в пределах лимита)">▶ все</button>
+          <button class="link-btn" id="btn-add-niche">+ добавить</button>
+        </div>
+      </div>
+      <div class="niche-list" id="niche-list"></div>
+
+      <div class="sidebar-foot">
+        <button class="telegram-card" id="btn-telegram">
+          <span class="tg-dot" id="tg-dot"></span>
+          <span class="tg-text">
+            <strong id="tg-title">Telegram не подключён</strong>
+            <small id="tg-sub">Нажмите, чтобы настроить вход</small>
+          </span>
+          <span class="tg-arrow">→</span>
+        </button>
+        <div class="llm-line" id="llm-line"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <div class="eyebrow" id="selected-kind">ВЫБЕРИТЕ НИШУ СЛЕВА</div>
+          <h2 id="selected-niche-name">Панель агента</h2>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn primary" id="btn-start">▶ Запустить агента</button>
+          <button class="btn" id="btn-start-search">Только поиск</button>
+          <button class="btn" id="btn-start-outreach">Только рассылка</button>
+          <button class="btn danger hidden" id="btn-stop">■ Остановить</button>
+          <button class="btn subtle" id="btn-reset-context">Сбросить контекст</button>
+        </div>
+      </header>
+
+      <section class="counters" id="counters"></section>
+
+      <section class="workers-section">
+        <div class="section-head">
+          <span class="section-title">Работающие агенты</span>
+          <span class="section-note" id="workers-note"></span>
+        </div>
+        <div class="workers-grid" id="workers-grid"></div>
+      </section>
+
+      <section class="panel leads-panel">
+        <div class="panel-head">
+          <div class="tabs">
+            <button class="tab active" data-tab="leads">Лиды</button>
+            <button class="tab" data-tab="events">Журнал событий</button>
+          </div>
+          <div class="filters" id="leads-filters">
+            <input id="lead-search" type="search" placeholder="Поиск: имя, ник, деятельность…" autocomplete="off">
+            <select id="status-filter" title="Фильтр по статусу"></select>
+          </div>
+        </div>
+        <div id="leads-view"></div>
+        <div id="events-view" class="hidden"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Lead card drawer -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop">
+    <aside class="drawer" id="drawer" aria-label="Карточка эксперта">
+      <div class="drawer-inner" id="drawer-content"></div>
+    </aside>
+  </div>
+
+  <!-- Add niche modal -->
+  <div class="modal-backdrop hidden" id="modal-niche">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Новая ниша</h3>
+        <button class="icon-btn" data-close="modal-niche">✕</button>
+      </div>
+      <form id="form-niche" class="form">
+        <label>Название
+          <input name="name" required maxlength="120" placeholder="Например: Нутрициология">
+        </label>
+        <label>Тип
+          <select name="kind">
+            <option value="hard">Твёрдая — понятная монетизация</option>
+            <option value="soft" selected>Мягкая — экспертная/помогающая</option>
+          </select>
+        </label>
+        <label>Поисковые запросы <span class="hint">через запятую или с новой строки; если пусто — используется название</span>
+          <textarea name="keywords" rows="3" placeholder="нутрициолог, нутрициология, рацион питания"></textarea>
+        </label>
+        <div class="form-actions">
+          <button type="button" class="btn" data-close="modal-niche">Отмена</button>
+          <button type="submit" class="btn primary">Добавить нишу</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Telegram modal -->
+  <div class="modal-backdrop hidden" id="modal-telegram">
+    <div class="modal wide">
+      <div class="modal-head">
+        <h3>Telegram-аккаунт (userbot)</h3>
+        <button class="icon-btn" data-close="modal-telegram">✕</button>
+      </div>
+      <div id="telegram-modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

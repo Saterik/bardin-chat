@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.analysis import AnalysisError, AnalysisService, build_dossier, normalize_analysis
+from app.llm import LLMError, LLMNotConfigured, LLMResponse
+from app.messaging import (
+    MAX_FIRST,
+    MIN_FIRST,
+    MessageGenerationError,
+    MessageService,
+    build_brief,
+    fallback_first_message,
+    fallback_followup_message,
+    validate_first_message,
+    validate_followup_message,
+)
+from tests.conftest import (
+    ANALYSIS_JSON,
+    FakeLLM,
+    make_ctx,
+    make_lead,
+    make_session,
+    valid_first_message,
+)
+
+VALID_FOLLOWUP = (
+    "Добрый день, Марк! Писал вам пару дней назад по поводу вашего проекта. "
+    "Возможно, не заметили сообщение или пропустили. Подскажите, актуален ли вам сейчас "
+    "маркетинг и подготовка запуска? Буду признателен за короткий ответ."
+)
+
+
+def lead_with_analysis(db, niche, **overrides):
+    data = {
+        "analysis": {**ANALYSIS_JSON, "meta": {"fallback": False}},
+        "products": [{"name": "Клуб «Бартон»", "price": "20 900 ₽ в год", "source": "сайт"}],
+        "status": "analyzed",
+    }
+    data.update(overrides)
+    return make_lead(db, niche, **data)
+
+
+# ---------------------------------------------------------------------- analysis
+def test_analyze_lead_with_llm(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = make_lead(db, niche, session_id=session["id"], status="new")
+    llm = FakeLLM([json.dumps(ANALYSIS_JSON, ensure_ascii=False)])
+    ctx = make_ctx(db, settings, session["id"], "searcher", llm)
+    updated = AnalysisService(db, settings).analyze_lead(lead["id"], ctx)
+
+    assert updated["status"] == "analyzed"
+    a = updated["analysis"]
+    assert a["activity_summary"] == ANALYSIS_JSON["activity_summary"]
+    assert a["facts"][0]["claim"].startswith("Ведёт Telegram-канал")
+    assert a["facts"][0]["source"] == "t.me"
+    assert a["hypotheses"][0]["basis"] == "уже есть аудитория и продукт"
+    assert a["meta"]["fallback"] is False
+    # products from analysis are copied into the card
+    assert updated["products"] == [{"name": "Клуб «Бартон»", "price": "20 900 ₽ в год", "source": "страница сайта barton.ru"}]
+    # LLM got the dossier and JSON mode; system instructions separate facts/hypotheses
+    call = llm.calls[0]
+    assert call["json_mode"] is True
+    assert "Психолог, автор канала о психологии" in call["messages"][-1]["content"]
+    assert "Используй только эти данные" in call["messages"][-1]["content"]
+    assert "подтверждённые факты отделяй от маркетинговых гипотез" in call["messages"][0]["content"].lower()
+    assert any(e["type"] == "analysis_done" for e in db.list_events(lead_id=lead["id"]))
+
+
+def test_analyze_lead_retries_invalid_json_then_succeeds(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = make_lead(db, niche, session_id=session["id"], status="new")
+    llm = FakeLLM(["не json вообще", json.dumps(ANALYSIS_JSON, ensure_ascii=False)])
+    ctx = make_ctx(db, settings, session["id"], "searcher", llm)
+    updated = AnalysisService(db, settings).analyze_lead(lead["id"], ctx)
+    assert updated["status"] == "analyzed"
+    assert len(llm.calls) == 2
+    assert "предыдущий ответ не удалось разобрать как JSON" in llm.calls[1]["messages"][-1]["content"]
+
+
+def test_analyze_lead_fails_after_two_invalid_answers(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = make_lead(db, niche, session_id=session["id"], status="new")
+    llm = FakeLLM(["мусор", "ещё мусор"])
+    ctx = make_ctx(db, settings, session["id"], "searcher", llm)
+    with pytest.raises(AnalysisError):
+        AnalysisService(db, settings).analyze_lead(lead["id"], ctx)
+    assert db.get_lead(lead["id"])["status"] == "new"
+
+
+def test_analyze_lead_fallback_without_llm(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = make_lead(db, niche, session_id=session["id"], status="new")
+    llm = FakeLLM([LLMNotConfigured("нет ключа")])
+    ctx = make_ctx(db, settings, session["id"], "searcher", llm)
+    updated = AnalysisService(db, settings).analyze_lead(lead["id"], ctx)
+    assert updated["status"] == "analyzed"
+    a = updated["analysis"]
+    assert a["meta"]["fallback"] is True
+    assert a["monetization"] == ["данных нет"]
+    assert a["growth_points"] == ["данных нет"]
+    assert a["facts"] and a["facts"][0]["claim"].startswith("Эксперт/проект")
+    assert any(e["type"] == "analysis_fallback" and e["level"] == "warn" for e in db.list_events(lead_id=lead["id"]))
+
+
+def test_analysis_missing_contact_marks_unusable(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = make_lead(db, niche, session_id=session["id"], status="new", contact_type="none", contact_url=None)
+    ctx = make_ctx(db, settings, session["id"], "searcher", FakeLLM([json.dumps(ANALYSIS_JSON)]))
+    updated = AnalysisService(db, settings).analyze_lead(lead["id"], ctx)
+    assert updated["status"] == "unusable"
+
+
+def test_normalize_analysis_fills_no_data():
+    norm = normalize_analysis({"activity_summary": "", "facts": [], "hypotheses": [], "products": [], "monetization": None})
+    assert norm["activity_summary"] == "данных нет"
+    assert norm["monetization"] == ["данных нет"]
+    assert norm["marketing_tools"] == ["данных нет"]
+    assert norm["facts"] == [{"claim": "данных нет", "source": "—"}]
+    assert norm["hypotheses"] == [{"claim": "данных нет", "basis": "—"}]
+    assert norm["products"] == []
+
+    norm2 = normalize_analysis({
+        "monetization": "Продажи курса",
+        "products": ["Курс", {"name": "Клуб", "price": "", "evidence": "сайт"}],
+        "facts": ["Факт без источника"],
+        "hypotheses": [{"claim": "Гипотеза", "basis": "логика"}],
+    })
+    assert norm2["monetization"] == ["Продажи курса"]
+    assert norm2["products"][0] == {"name": "Курс", "price": "цена не указана", "evidence": ""}
+    assert norm2["products"][1]["price"] == "цена не указана"
+    assert norm2["facts"] == [{"claim": "Факт без источника", "source": "не указан"}]
+    assert norm2["hypotheses"] == [{"claim": "Гипотеза", "basis": "логика"}]
+
+
+def test_build_dossier_includes_evidence_only(db, niche):
+    lead = make_lead(db, niche, raw={"evidence": {
+        "tme": {"kind": "channel", "subscribers": 86000, "title": "Канал", "description": "Описание канала",
+                "posts": [{"text": "Пост про клуб за 20 900 ₽"}]},
+        "website": {"url": "https://barton.ru", "title": "Сайт", "description": "Клуб", "text": "Текст сайта", "prices": ["20 900 ₽"]},
+        "search_results": [{"title": "VK", "url": "https://vk.com/barton", "snippet": "Сниппет"}],
+    }})
+    dossier = build_dossier(lead)
+    assert "Описание канала" in dossier and "Пост про клуб" in dossier
+    assert "Текст сайта" in dossier and "https://vk.com/barton" in dossier
+    assert "20 900 ₽" in dossier
+
+
+# ---------------------------------------------------------------------- message validation
+def test_validate_first_message_rules():
+    lead = make_lead(db, niche_placeholder := None) if False else None  # noqa: F841
+    # Use a plain dict lead for pure validation tests.
+    lead = {
+        "name": "Марк Бартон", "activity": "Психолог", "subscribers": 86000,
+        "products": [{"name": "Клуб", "price": "20 900 ₽ в год", "source": "сайт"}],
+        "raw": {"evidence": {"website": {"url": "https://barton.ru", "text": "Клуб 20 900 ₽ в год", "links": ["https://t.me/barton_dm"]}}},
+        "socials": [{"type": "telegram", "url": "https://t.me/barton_dm"}],
+    }
+    ok, reason = validate_first_message(valid_first_message(), lead)
+    assert ok, reason
+    assert validate_first_message("Коротко", lead)[0] is False
+    assert validate_first_message("а" * (MAX_FIRST + 1), lead)[0] is False
+    assert "заглушка" in validate_first_message("Добрый день, [Имя]! " + "а" * 700, lead)[1]
+    assert "данных нет" in validate_first_message("Добрый день! данных нет " + "а" * 700, lead)[1]
+    bad_url = valid_first_message().replace("Если интересно", "Сайт https://fake-site.example/ Если интересно")
+    ok, reason = validate_first_message(bad_url, lead)
+    assert not ok and "ссылка не из карточки" in reason
+    bad_price = valid_first_message().replace("20 900 ₽", "99 999 ₽")
+    ok, reason = validate_first_message(bad_price, lead)
+    assert not ok and "цена не подтверждена" in reason
+    # A link that exists in the card is allowed.
+    good_url = valid_first_message().replace("Если интересно", "Подробнее: https://barton.ru Если интересно")
+    assert validate_first_message(good_url, lead)[0] is True
+
+
+def test_validate_rejects_ty_and_foreign_words():
+    lead = {
+        "name": "Марк Бартон", "activity": "Психолог", "subscribers": 86000,
+        "products": [{"name": "Клуб", "price": "20 900 ₽ в год", "source": "сайт"}],
+        "raw": {"evidence": {"website": {"url": "https://barton.ru", "text": "Клуб 20 900 ₽ в год"}}},
+        "socials": [], "sources": [],
+    }
+    ty_text = valid_first_message().replace("вы ведёте", "ты ведёшь").replace("у вас", "у тебя")
+    ok, reason = validate_first_message(ty_text, lead)
+    assert not ok and "ты" in reason
+    assert validate_first_message(ty_text, lead, allow_ty=True)[0] is True
+
+    latin_text = valid_first_message().replace("Если интересно", "В hypotheses вижу growth points. Если интересно")
+    ok, reason = validate_first_message(latin_text, lead)
+    assert not ok and "английские" in reason
+    # Latin words that are brand names / come from the card are allowed.
+    brand_text = valid_first_message().replace("Если интересно", "Канал в Telegram и YouTube. Если интересно")
+    assert validate_first_message(brand_text, lead)[0] is True
+
+
+def test_validate_followup_message_rules():
+    lead = {"raw": {}, "products": [], "socials": [], "sources": []}
+    ok, reason = validate_followup_message(VALID_FOLLOWUP, lead)
+    assert ok, reason
+    assert validate_followup_message("Слишком коротко", lead)[0] is False
+    assert validate_followup_message("а" * 501, lead)[0] is False
+    assert "заглушка" in validate_followup_message("Добрый день, [Имя]! " + "а" * 200, lead)[1]
+
+
+def test_fallback_messages_are_valid_and_grounded(db, niche):
+    minimal = {
+        "name": "", "activity": "данных нет", "niche_label": "Психология", "subscribers": None,
+        "products": [], "raw": {}, "socials": [], "sources": [], "analysis": None,
+    }
+    msg = fallback_first_message(minimal)
+    assert MIN_FIRST <= len(msg) <= MAX_FIRST, len(msg)
+    ok, reason = validate_first_message(msg, minimal)
+    assert ok, reason
+    assert "данных нет" not in msg
+
+    lead = lead_with_analysis(db, niche)
+    msg2 = fallback_first_message(lead)
+    assert MIN_FIRST <= len(msg2) <= MAX_FIRST
+    assert "Марк Бартон" in msg2
+    assert "20 900" in msg2  # price comes from the verified card
+    ok, reason = validate_first_message(msg2, lead)
+    assert ok, reason
+
+    f = fallback_followup_message(lead)
+    assert 180 <= len(f) <= 500
+    ok, reason = validate_followup_message(f, lead)
+    assert ok, reason
+
+
+# ---------------------------------------------------------------------- first message generation
+def test_generate_first_message_success(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = lead_with_analysis(db, niche, session_id=session["id"])
+    llm = FakeLLM([json.dumps({"message": valid_first_message()}, ensure_ascii=False)])
+    ctx = make_ctx(db, settings, session["id"], "outreach", llm)
+    updated = MessageService(db, settings).generate_first_message(lead["id"], ctx)
+
+    assert updated["status"] == "message_ready"
+    assert updated["message_status"] == "prepared"
+    assert updated["message_first"] == valid_first_message()
+    msgs = db.list_messages(lead["id"])
+    assert len(msgs) == 1 and msgs[0]["kind"] == "first" and msgs[0]["status"] == "draft"
+    call = llm.calls[0]
+    assert call["json_mode"] is True
+    assert "первое личное сообщение" in call["messages"][0]["content"]
+    assert "600–1200" in call["messages"][-1]["content"]
+    assert "Ведёт Telegram-канал" in call["messages"][-1]["content"]  # confirmed facts in brief
+    events = db.list_events(lead_id=lead["id"])
+    assert any(e["type"] == "message_prepared" for e in events)
+
+
+def test_generate_first_message_retries_after_validation_failure(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = lead_with_analysis(db, niche, session_id=session["id"])
+    llm = FakeLLM([
+        json.dumps({"message": "Слишком короткое сообщение"}, ensure_ascii=False),
+        json.dumps({"message": valid_first_message()}, ensure_ascii=False),
+    ])
+    ctx = make_ctx(db, settings, session["id"], "outreach", llm)
+    updated = MessageService(db, settings).generate_first_message(lead["id"], ctx)
+    assert updated["status"] == "message_ready"
+    assert updated["message_first"] == valid_first_message()
+    assert len(llm.calls) == 2
+    assert "ИСПРАВЬ ПРЕДЫДУЩИЙ ВАРИАНТ" in llm.calls[1]["messages"][-1]["content"]
+    assert "слишком короткое" in llm.calls[1]["messages"][-1]["content"]
+
+
+def test_generate_first_message_uses_fallback_when_llm_not_configured(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = lead_with_analysis(db, niche, session_id=session["id"])
+    llm = FakeLLM([LLMNotConfigured("LLM API key не настроен")])
+    ctx = make_ctx(db, settings, session["id"], "outreach", llm)
+    updated = MessageService(db, settings).generate_first_message(lead["id"], ctx)
+    assert updated["status"] == "message_ready"
+    assert MIN_FIRST <= len(updated["message_first"]) <= MAX_FIRST
+    assert updated["message_first"] == fallback_first_message(db.get_lead(lead["id"]))
+    ok, reason = validate_first_message(updated["message_first"], updated)
+    assert ok, reason
+    events = db.list_events(lead_id=lead["id"])
+    prepared = [e for e in events if e["type"] == "message_prepared"][0]
+    assert prepared["data"]["source"] == "fallback"
+
+
+def test_generate_first_message_falls_back_after_llm_errors_and_invalid_output(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = lead_with_analysis(db, niche, session_id=session["id"])
+    llm = FakeLLM([LLMError("timeout"), LLMError("timeout")])
+    ctx = make_ctx(db, settings, session["id"], "outreach", llm)
+    updated = MessageService(db, settings).generate_first_message(lead["id"], ctx)
+    assert updated["status"] == "message_ready"
+    ok, _ = validate_first_message(updated["message_first"], updated)
+    assert ok
+    assert any(e["type"] == "message_fallback" for e in db.list_events(lead_id=lead["id"]))
+
+    # Both LLM answers are invalid (too long) -> deterministic fallback, still valid.
+    lead2 = lead_with_analysis(db, niche, session_id=session["id"])
+    llm2 = FakeLLM([json.dumps({"message": "а" * 1500}), json.dumps({"message": "коротко"})])
+    ctx2 = make_ctx(db, settings, session["id"], "outreach", llm2)
+    updated2 = MessageService(db, settings).generate_first_message(lead2["id"], ctx2)
+    assert updated2["status"] == "message_ready"
+    assert validate_first_message(updated2["message_first"], updated2)[0]
+    assert len(llm2.calls) == 2
+
+
+def test_generate_first_message_requires_analysis_and_handles_force(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = make_lead(db, niche, session_id=session["id"], status="new")
+    ctx = make_ctx(db, settings, session["id"], "outreach", FakeLLM([]))
+    with pytest.raises(MessageGenerationError):
+        MessageService(db, settings).generate_first_message(lead["id"], ctx)
+
+    lead2 = lead_with_analysis(db, niche, session_id=session["id"], status="message_ready",
+                               message_first=valid_first_message(), message_status="prepared")
+    ctx2 = make_ctx(db, settings, session["id"], "outreach", FakeLLM([]))
+    same = MessageService(db, settings).generate_first_message(lead2["id"], ctx2)
+    assert same["message_first"] == valid_first_message()
+    assert ctx2.history == []  # no LLM call when already prepared
+
+    # force=True regenerates even if message exists
+    db.add_message(lead2["id"], "out", "first", valid_first_message(), status="draft")
+    llm = FakeLLM([json.dumps({"message": valid_first_message("Марк")})])
+    ctx3 = make_ctx(db, settings, session["id"], "outreach", llm)
+    MessageService(db, settings).generate_first_message(lead2["id"], ctx3, force=True)
+    assert len(llm.calls) == 1
+    # old drafts are superseded, a new draft row is created
+    statuses = [m["status"] for m in db.list_messages(lead2["id"])]
+    assert "superseded" in statuses and "draft" in statuses
+
+
+def test_generate_followup_message(db, settings, niche):
+    session = make_session(db, niche["id"])
+    lead = lead_with_analysis(db, niche, session_id=session["id"], message_first=valid_first_message())
+    llm = FakeLLM([json.dumps({"message": VALID_FOLLOWUP}, ensure_ascii=False)])
+    ctx = make_ctx(db, settings, session["id"], "listener", llm)
+    svc = MessageService(db, settings)
+    text = svc.generate_followup_message(lead["id"], ctx)
+    assert text == VALID_FOLLOWUP
+    assert db.get_lead(lead["id"])["message_followup"] == VALID_FOLLOWUP
+    assert "повторное сообщение" in llm.calls[0]["messages"][-1]["content"].lower()
+    assert "повторное сообщение" in llm.calls[0]["messages"][0]["content"].lower()
+    # Existing valid follow-up is reused without another LLM call.
+    ctx2 = make_ctx(db, settings, session["id"], "listener", FakeLLM([]))
+    assert svc.generate_followup_message(lead["id"], ctx2) == VALID_FOLLOWUP
+
+    # Invalid follow-up -> retry -> fallback when still invalid.
+    lead2 = lead_with_analysis(db, niche, session_id=session["id"], message_first=valid_first_message())
+    llm_bad = FakeLLM([json.dumps({"message": "коротко"}), json.dumps({"message": "а" * 600})])
+    ctx_bad = make_ctx(db, settings, session["id"], "listener", llm_bad)
+    text_bad = svc.generate_followup_message(lead2["id"], ctx_bad)
+    assert 180 <= len(text_bad) <= 500
+    ok, reason = validate_followup_message(text_bad, db.get_lead(lead2["id"]))
+    assert ok, reason
+    assert len(llm_bad.calls) == 2
+
+
+def test_build_brief_separates_facts_and_hypotheses(db, niche):
+    lead = lead_with_analysis(db, niche)
+    brief = json.loads(build_brief(lead))
+    assert brief["confirmed_facts"][0]["claim"].startswith("Ведёт Telegram-канал")
+    assert brief["hypotheses"][0]["claim"] == "Можно запустить групповой формат"
+    assert brief["products"][0]["name"] == "Клуб «Бартон»"

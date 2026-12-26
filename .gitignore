@@ -1,0 +1,33 @@
+# Secrets & local configuration (NEVER commit)
+.env
+.env.*
+!.env.example
+data/*
+!data/.gitkeep
+!data/accounts.example.json
+!data/style_examples.example.md
+
+data_smoke/
+
+# Telegram sessions & databases
+*.session
+*.session-journal
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

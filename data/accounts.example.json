@@ -1,0 +1,29 @@
+{
+  "_comment": "Скопируйте в data/accounts.json и заполните своими данными. Файл в .gitignore. api_id/api_hash — с my.telegram.org. proxy необязателен (socks5/http).",
+  "accounts": [
+    {
+      "name": "main",
+      "api_id": 123456,
+      "api_hash": "ваш_api_hash_с_my_telegram_org",
+      "phone": "+79990000000",
+      "warmed": false,
+      "daily_limit": 40,
+      "proxy": null
+    },
+    {
+      "name": "warm_2",
+      "api_id": 123456,
+      "api_hash": "ваш_api_hash_с_my_telegram_org",
+      "phone": "+79990000001",
+      "warmed": true,
+      "daily_limit": 100,
+      "proxy": {
+        "proxy_type": "socks5",
+        "addr": "127.0.0.1",
+        "port": 1080,
+        "username": "",
+        "password": ""
+      }
+    }
+  ]
+}

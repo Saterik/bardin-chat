@@ -1,0 +1,27 @@
+services:
+  bardin-chat:
+    image: ghcr.io/saterik/bardin-chat:latest
+    build:
+      context: .
+    container_name: bardin-chat
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      DATA_DIR: /app/data
+      HOST: 0.0.0.0
+      PORT: 8787
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}
+      NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      TGSTAT_API_TOKEN: ${TGSTAT_API_TOKEN:-}
+      TARGET_LEADS: ${TARGET_LEADS:-10}
+      TIME_LIMIT_MINUTES: ${TIME_LIMIT_MINUTES:-180}
+      CONTEXT_TOKEN_LIMIT: ${CONTEXT_TOKEN_LIMIT:-500000}
+      MAX_CONCURRENT_SESSIONS: ${MAX_CONCURRENT_SESSIONS:-3}
+      FOLLOWUP_MIN_HOURS: ${FOLLOWUP_MIN_HOURS:-24}
+      FOLLOWUP_MAX_HOURS: ${FOLLOWUP_MAX_HOURS:-48}
+      DEAD_AFTER_DAYS: ${DEAD_AFTER_DAYS:-5}
+      DRY_RUN: ${DRY_RUN:-false}
+    volumes:
+      - ./data:/app/data
