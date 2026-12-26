@@ -101,18 +101,47 @@ class WorkerManager:
             self._scheduler_thread.join(timeout=3)
 
     def recover_stale(self) -> None:
-        """Sessions/workers left 'running' by a previous process are marked interrupted."""
+        """Mark only genuinely stale sessions/workers from a dead process as interrupted.
+
+        A session whose worker heartbeat is fresh may belong to another live app
+        instance sharing the same data dir — clobbering it would hide a working
+        agent from the UI and make it impossible to stop. Fresh sessions are left
+        untouched; stale ones (no heartbeat for >25s) are marked interrupted.
+        """
+        from .db import from_iso
+
         now = now_iso()
+        stale_after = 25.0
+        now_ts = time.time()
         try:
             active_workers = self.db.query(
-                "SELECT id FROM workers WHERE status IN ('starting', 'running', 'idle')"
+                "SELECT id, session_id, heartbeat_at, started_at FROM workers "
+                "WHERE status IN ('starting', 'running', 'idle')"
             )
+            fresh_sessions: set[int] = set()
             for w in active_workers:
-                self.db.update_worker(w["id"], status="error", last_error="Прервано перезапуском приложения", stopped_at=now)
+                hb = from_iso(w.get("heartbeat_at")) or from_iso(w.get("started_at"))
+                if hb is not None and (now_ts - hb.timestamp()) < stale_after:
+                    fresh_sessions.add(int(w["session_id"]))
+            for w in active_workers:
+                if int(w["session_id"]) in fresh_sessions:
+                    continue
+                self.db.update_worker(
+                    w["id"], status="error", last_error="Прервано перезапуском приложения", stopped_at=now
+                )
             for s in self.db.query("SELECT id FROM sessions WHERE status IN ('running', 'stopping')"):
+                if int(s["id"]) in fresh_sessions:
+                    continue
                 self.db.update_session(
                     s["id"], status="stopped", ended_at=now, error="Прервано перезапуском приложения"
                 )
+                for w in self.db.query(
+                    "SELECT id FROM workers WHERE session_id = ? AND status IN ('starting', 'running', 'idle')",
+                    (s["id"],),
+                ):
+                    self.db.update_worker(
+                        w["id"], status="error", last_error="Прервано перезапуском приложения", stopped_at=now
+                    )
         except Exception:  # noqa: BLE001
             pass
 
@@ -203,12 +232,19 @@ class WorkerManager:
             state = self._sessions.get(session_id)
         self.db.update_session(session_id, stop_requested=1)
         if state:
-            if session.get("status") == "running":
-                self.db.update_session(session_id, status="stopping")
+            # Always signal live threads, even if the DB row was altered externally.
+            self.db.update_session(session_id, status="stopping", ended_at=None, error=None)
             state["stop"].set()
             self.db.log(session_id, None, "session_stopping", f"Запрошена остановка сессии #{session_id}")
         elif session.get("status") in {"running", "stopping"}:
+            # DB-only session (no live threads in this process): mark stopped and close workers.
             self.db.update_session(session_id, status="stopped", ended_at=now_iso())
+            for w in self.db.list_workers(session_id):
+                if w.get("status") in {"starting", "running", "idle"}:
+                    self.db.update_worker(w["id"], status="stopped", stopped_at=now_iso(), last_error="Остановлено вручную")
+            self.db.log(session_id, None, "session_stopping", f"Сессия #{session_id} остановлена вручную")
+        else:
+            self.db.log(session_id, None, "session_stopping", f"Запрошена остановка сессии #{session_id} (уже не активна)")
         return self.db.get_session(session_id)
 
     def _coordinator(self, session_id: int, state: dict[str, Any]) -> None:
@@ -595,7 +631,33 @@ class WorkerManager:
         return session
 
     def active_sessions(self) -> list[dict[str, Any]]:
-        out = []
-        for s in self.db.list_sessions(active_only=True):
-            out.append(self.get_session_detail(s["id"]) or s)
+        """All sessions that are running right now.
+
+        Source of truth is the in-memory registry of live threads: even if the
+        DB row was flipped to stopped/completed by an external instance, a live
+        worker must stay visible in the UI and remain stoppable.
+        """
+        with self._lock:
+            live_ids = set(self._sessions.keys())
+        db_sessions = {s["id"]: s for s in self.db.list_sessions(active_only=True, limit=100)}
+        for sid in sorted(live_ids):
+            if sid in db_sessions:
+                continue
+            s = self.db.get_session(sid)
+            if not s:
+                continue
+            if s.get("status") not in {"running", "stopping"}:
+                self.db.update_session(sid, status="running", ended_at=None, error=None, stop_requested=0)
+                self.db.log(
+                    sid, None, "session_recovered",
+                    f"Сессия #{sid} снова отображается как активная: её воркеры продолжают работать",
+                    level="warn",
+                )
+                s = self.db.get_session(sid) or s
+            db_sessions[sid] = s
+        out: list[dict[str, Any]] = []
+        for sid in sorted(db_sessions.keys(), reverse=True):
+            detail = self.get_session_detail(sid)
+            if detail:
+                out.append(detail)
         return out

@@ -176,15 +176,17 @@
     const btnOutreach = $('#btn-start-outreach');
     const btnStop = $('#btn-stop');
     if (!niche) {
+      kindEl.classList.remove('running');
       kindEl.textContent = 'ВЫБЕРИТЕ НИШУ СЛЕВА';
       nameEl.textContent = 'Панель агента';
       [btnStart, btnSearch, btnOutreach].forEach((b) => { b.disabled = true; b.classList.remove('hidden'); });
       btnStop.classList.add('hidden');
       return;
     }
-    kindEl.textContent = niche.kind === 'hard' ? 'ТВЁРДАЯ НИША' : 'МЯГКАЯ НИША';
-    nameEl.textContent = niche.name;
     const active = activeSessionForNiche(niche.id);
+    kindEl.classList.toggle('running', !!active);
+    kindEl.textContent = (niche.kind === 'hard' ? 'ТВЁРДАЯ НИША' : 'МЯГКАЯ НИША') + (active ? ' · АГЕНТ РАБОТАЕТ' : '');
+    nameEl.textContent = niche.name;
     if (active) {
       [btnStart, btnSearch, btnOutreach].forEach((b) => { b.classList.add('hidden'); });
       btnStop.classList.remove('hidden');

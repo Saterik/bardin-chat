@@ -117,6 +117,7 @@ a:hover { text-decoration: underline; }
 .main { flex: 1; min-width: 0; padding: 22px 28px 36px; }
 .topbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; }
 .eyebrow { font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); font-weight: 700; margin-bottom: 4px; }
+.eyebrow.running { color: var(--accent); }
 .topbar-title h2 { margin: 0; font-family: var(--serif); font-size: 28px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.1; }
 .topbar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 

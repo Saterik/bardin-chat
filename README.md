@@ -62,9 +62,14 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ```env
 NVIDIA_API_KEY=nvapi-...
-NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+NVIDIA_MODEL=nvidia/nemotron-3-ultra-550b-a55b
+NVIDIA_FALLBACK_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
 ```
+
+Если выбранная модель есть в списке `/v1/models`, но недоступна для вашего ключа
+(NVIDIA отвечает `Function ... not found for account`), клиент автоматически один раз
+переключается на `NVIDIA_FALLBACK_MODEL` и пишет событие `llm_model_fallback` в журнал.
 
 Модель можно заменить на любую доступную в NVIDIA API (чат-модель). Если ключ не задан,
 приложение продолжает работать в базовом режиме: карточки собираются, анализ и сообщения

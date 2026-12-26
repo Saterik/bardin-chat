@@ -73,11 +73,14 @@ def test_search_only_mode_spawns_one_worker(settings, db, niche):
 
 
 def test_multiple_sessions_concurrently_and_limits(settings, db):
+    import threading
+
     settings.max_concurrent_sessions = 3
     rt, fake = build_runtime(settings)
+    gate = threading.Event()
 
     def slow_discover(**kwargs):
-        time.sleep(0.25)
+        gate.wait(timeout=5)
         return [], True
 
     rt.search_service.discover_batch = slow_discover
@@ -94,6 +97,7 @@ def test_multiple_sessions_concurrently_and_limits(settings, db):
         with pytest.raises(SessionConflictError) as exc:
             rt.workers.start_session(niches[3]["id"], mode="search")
         assert "лимит" in str(exc.value).lower()
+        gate.set()
         assert wait_until(
             lambda: all(rt.db.get_session(s["id"])["status"] == "completed" for s in (s1, s2, s3)), timeout=10
         )
@@ -106,6 +110,7 @@ def test_multiple_sessions_concurrently_and_limits(settings, db):
         assert s4["id"] != s1["id"]
         assert wait_until(lambda: rt.db.get_session(s4["id"])["status"] == "completed", timeout=8)
     finally:
+        gate.set()
         rt.shutdown()
 
 
@@ -131,6 +136,71 @@ def test_stop_session_marks_stopped(settings, db, niche):
     finally:
         gate["go"] = True
         rt.shutdown()
+
+
+def test_live_session_stays_visible_and_stoppable_if_db_marked_stopped(settings, db, niche):
+    rt, fake = build_runtime(settings)
+    gate = {"go": False}
+
+    def blocking_discover(**kwargs):
+        stop_event = kwargs.get("stop_event")
+        while not gate["go"] and stop_event is not None and not stop_event.is_set():
+            time.sleep(0.05)
+        return [], True
+
+    rt.search_service.discover_batch = blocking_discover
+    rt.workers.start()
+    try:
+        session = rt.workers.start_session(niche["id"], mode="search")
+        sid = session["id"]
+        assert wait_until(lambda: rt.db.list_workers(sid)[0]["status"] == "running", timeout=5)
+        # Simulate an external instance wrongly marking the session as stopped.
+        rt.db.update_session(sid, status="stopped", ended_at="2026-01-01T00:00:00+00:00", error="Прервано перезапуском приложения")
+        active = rt.workers.active_sessions()
+        assert any(s["id"] == sid for s in active), active
+        shown = next(s for s in active if s["id"] == sid)
+        assert shown["status"] == "running" and shown["workers"][0]["role"] == "searcher"
+        # The DB row is restored, so the UI shows the running agent and a stop button.
+        assert rt.db.get_session(sid)["status"] == "running"
+        # Stopping through the worker manager must stop the live thread.
+        rt.workers.stop_session(sid)
+        assert rt.db.get_session(sid)["status"] == "stopping"
+        assert wait_until(lambda: rt.db.get_session(sid)["status"] == "stopped", timeout=8)
+        assert rt.workers.active_sessions() == []
+        assert rt.db.list_workers(sid)[0]["status"] == "stopped"
+    finally:
+        gate["go"] = True
+        rt.shutdown()
+
+
+def test_recover_stale_only_touches_sessions_with_stale_heartbeat(settings, db, niche):
+    from datetime import timedelta
+
+    from app.db import now_iso, to_iso, utcnow
+
+    rt, fake = build_runtime(settings)
+    niches = rt.db.list_niches()
+    fresh = rt.db.create_session(niches[0]["id"], mode="search")
+    w_fresh = rt.db.create_worker(fresh["id"], "searcher")
+    rt.db.update_worker(w_fresh["id"], status="running", heartbeat_at=now_iso())
+    stale = rt.db.create_session(niches[1]["id"], mode="search")
+    w_stale = rt.db.create_worker(stale["id"], "searcher")
+    rt.db.update_worker(
+        w_stale["id"], status="running",
+        heartbeat_at=to_iso(utcnow() - timedelta(seconds=120)),
+    )
+    rt.workers.recover_stale()
+    # Fresh session (possibly another live app instance) is untouched.
+    assert rt.db.get_session(fresh["id"])["status"] == "running"
+    assert rt.db.get_worker(w_fresh["id"])["status"] == "running"
+    # Stale session is marked interrupted.
+    s_stale = rt.db.get_session(stale["id"])
+    assert s_stale["status"] == "stopped" and "Прервано" in s_stale["error"]
+    assert rt.db.get_worker(w_stale["id"])["status"] == "error"
+    # A DB-only running session can be stopped manually.
+    rt.workers.stop_session(fresh["id"])
+    assert rt.db.get_session(fresh["id"])["status"] == "stopped"
+    assert rt.db.get_worker(w_fresh["id"])["status"] == "stopped"
 
 
 def test_manual_reset_without_active_sessions_logs_skipped(settings, db, niche):

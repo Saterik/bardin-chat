@@ -73,7 +73,8 @@ class Settings:
     # LLM (OpenAI-compatible, NVIDIA by default)
     nvidia_api_key: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
+    nvidia_fallback_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     llm_timeout: float = 120.0
     llm_max_retries: int = 2
     llm_max_tokens: int = 2500
@@ -152,6 +153,7 @@ class Settings:
             "llm": {
                 "configured": self.llm_configured,
                 "model": self.nvidia_model,
+                "fallback_model": self.nvidia_fallback_model,
                 "base_url": self.nvidia_base_url,
                 "timeout_seconds": self.llm_timeout,
             },
@@ -250,7 +252,10 @@ def load_settings(
         data_dir=data_path,
         nvidia_api_key=(os.getenv("NVIDIA_API_KEY") or "").strip(),
         nvidia_base_url=(os.getenv("NVIDIA_BASE_URL") or "https://integrate.api.nvidia.com/v1").strip(),
-        nvidia_model=(os.getenv("NVIDIA_MODEL") or "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
+        nvidia_model=(os.getenv("NVIDIA_MODEL") or "nvidia/nemotron-3-ultra-550b-a55b").strip(),
+        nvidia_fallback_model=(
+            os.getenv("NVIDIA_FALLBACK_MODEL") or "nvidia/nemotron-3.5-lightning-30b-a3b"
+        ).strip(),
         llm_timeout=_float(os.getenv("LLM_TIMEOUT"), 120.0),
         llm_max_retries=_int(os.getenv("LLM_MAX_RETRIES"), 2),
         llm_max_tokens=_int(os.getenv("LLM_MAX_TOKENS"), 2500),

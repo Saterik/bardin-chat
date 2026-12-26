@@ -184,6 +184,11 @@ def create_app(settings: Settings | None = None, runtime: AppRuntime | None = No
             })
         events = [_public_event(e) for e in rt.db.list_events(limit=80)]
         events.reverse()
+        llm_public = dict(rt.settings.public_dict()["llm"])
+        llm_public["configured_model"] = rt.settings.nvidia_model
+        llm_public["model"] = getattr(rt.llm, "model", rt.settings.nvidia_model)
+        llm_public["fallback_model"] = rt.settings.nvidia_fallback_model
+        llm_public["model_fallback_used"] = bool(getattr(rt.llm, "model_switched", False))
         return {
             "counters": counters,
             "niches": niches,
@@ -191,7 +196,7 @@ def create_app(settings: Settings | None = None, runtime: AppRuntime | None = No
             "recent_sessions": recent,
             "telegram": _telegram_public(rt),
             "events": events,
-            "llm": rt.settings.public_dict()["llm"],
+            "llm": llm_public,
             "sources": rt.settings.public_dict()["sources"],
             "limits": rt.settings.public_dict()["limits"],
             "statuses": [{"value": s, "label": STATUS_LABELS[s]} for s in STATUS_ORDER],

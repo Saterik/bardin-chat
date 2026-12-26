@@ -305,6 +305,46 @@ def test_llm_client_disables_thinking_and_falls_back_on_400():
     assert "chat_template_kwargs" not in seen[1]
 
 
+def test_llm_client_switches_to_fallback_model_when_not_found_for_account():
+    seen: list[str] = []
+    switches: list[tuple[str, str]] = []
+    primary = "nvidia/nemotron-3-ultra-550b-a55b"
+    fallback = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body["model"])
+        if body["model"] == primary:
+            return httpx.Response(404, json={
+                "status": 404, "title": "Not Found",
+                "detail": "Function 'abc': Not found for account 'xyz'",
+            })
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"total_tokens": 5},
+        })
+
+    client = LLMClient(
+        "k", "https://api.example/v1", primary,
+        fallback_model=fallback,
+        on_model_fallback=lambda old, new: switches.append((old, new)),
+        transport=httpx.MockTransport(handler), sleep=lambda s: None,
+    )
+    resp = client.chat([{"role": "user", "content": "hi"}], json_mode=True)
+    assert resp.content == "ok"
+    assert seen == [primary, fallback]
+    assert client.model == fallback and client.model_switched is True
+    assert switches == [(primary, fallback)]
+
+
+def test_default_llm_model_is_nemotron_550b():
+    from app.config import Settings
+
+    s = Settings()
+    assert s.nvidia_model == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert s.nvidia_fallback_model == "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+
 def test_llm_client_retries_empty_reasoning_with_bigger_budget():
     calls = []
 

@@ -90,18 +90,23 @@ class LLMClient:
         self,
         api_key: str,
         base_url: str = "https://integrate.api.nvidia.com/v1",
-        model: str = "nvidia/nemotron-3.5-lightning-30b-a3b",
+        model: str = "nvidia/nemotron-3-ultra-550b-a55b",
         *,
         timeout: float = 120.0,
         max_retries: int = 2,
         max_tokens: int = 3000,
         disable_thinking: bool = True,
+        fallback_model: str = "",
+        on_model_fallback: Callable[[str, str], None] | None = None,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         self.api_key = (api_key or "").strip()
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.fallback_model = (fallback_model or "").strip()
+        self.on_model_fallback = on_model_fallback
+        self.model_switched = False
         self.timeout = timeout
         self.max_retries = max(0, max_retries)
         self.max_tokens = max_tokens
@@ -172,6 +177,23 @@ class LLMClient:
                     self._sleep(min(2 * attempt, 6))
                 continue
 
+            if resp.status_code == 404 and self.fallback_model and self.model != self.fallback_model:
+                low = resp.text.lower()
+                if "not found for account" in low or ("function" in low and "not found" in low):
+                    # The model is listed in /v1/models but not enabled for this account:
+                    # transparently switch to the fallback model once.
+                    old_model = self.model
+                    self.model = self.fallback_model
+                    payload["model"] = self.model
+                    self.model_switched = True
+                    if self.on_model_fallback is not None:
+                        try:
+                            self.on_model_fallback(old_model, self.model)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    use_json_mode = json_mode
+                    use_thinking = self.disable_thinking
+                    continue
             if resp.status_code in (400, 404, 422) and use_json_mode:
                 # Provider may not support response_format — retry once without it.
                 use_json_mode = False
