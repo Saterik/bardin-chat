@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import Settings, load_settings
+from .config import Settings, load_settings, save_local_account
 from .context import ContextManager
 from .db import now_iso
 from .models import (
@@ -58,6 +58,24 @@ class LeadUpdate(BaseModel):
 class ResetContextRequest(BaseModel):
     session_id: int | None = None
     role: str | None = None
+
+
+MODEL_LABELS = {
+    "nvidia/nemotron-3-ultra-550b-a55b": "Nemotron 550B",
+    "moonshotai/kimi-k3.1-pro": "Kimi K3.1 Pro",
+    "nvidia/nemotron-3.5-lightning-30b-a3b": "Nemotron Lightning 30B",
+}
+
+
+class ModelSelectRequest(BaseModel):
+    model: str
+
+
+class TelegramAccountCreate(BaseModel):
+    name: str | None = None
+    phone: str
+    api_id: int
+    api_hash: str
 
 
 class LoginStartRequest(BaseModel):
@@ -124,8 +142,10 @@ def _telegram_public(rt: AppRuntime) -> dict[str, Any]:
         "accounts": accounts,
         "connected": connected,
         "listener_active": bool(connected),
-        "instructions": "Укажите api_id, api_hash и phone в data/accounts.json (образец: data/accounts.example.json), "
-                        "затем выполните вход по коду в приложении. Сессии хранятся локально в data/telegram_sessions/.",
+        "instructions": "Добавьте аккаунт прямо в приложении: телефон, api_id и api_hash с my.telegram.org. "
+                        "Данные сохраняются локально в data/accounts.json и не попадают в Git. "
+                        "Прокси не нужен — используется подключение вашего ПК (VPN на уровне Windows тоже работает). "
+                        "Сессии хранятся локально в data/telegram_sessions/.",
     }
 
 
@@ -188,7 +208,25 @@ def create_app(settings: Settings | None = None, runtime: AppRuntime | None = No
         llm_public["configured_model"] = rt.settings.nvidia_model
         llm_public["model"] = getattr(rt.llm, "model", rt.settings.nvidia_model)
         llm_public["fallback_model"] = rt.settings.nvidia_fallback_model
+        llm_public["fallback_model_2"] = rt.settings.nvidia_fallback_model_2
+        llm_public["models"] = [
+            rt.settings.nvidia_model, rt.settings.nvidia_fallback_model, rt.settings.nvidia_fallback_model_2,
+        ]
         llm_public["model_fallback_used"] = bool(getattr(rt.llm, "model_switched", False))
+        configured_models = list(getattr(rt.llm, "configured_models", None) or [
+            rt.settings.nvidia_model, rt.settings.nvidia_fallback_model, rt.settings.nvidia_fallback_model_2,
+        ])
+        configured_models = [m for m in configured_models if m]
+        llm_public["selected_model"] = getattr(rt.llm, "selected_model", rt.settings.nvidia_model)
+        llm_public["available_models"] = [
+            {"id": m, "label": MODEL_LABELS.get(m, m)} for m in configured_models
+        ]
+        active_tokens = sum(int(s.get("tokens_used") or 0) for s in sessions)
+        tokens_public = {
+            "used": rt.db.total_tokens_used(),
+            "active_used": active_tokens,
+            "limit": rt.settings.token_limit,
+        }
         return {
             "counters": counters,
             "niches": niches,
@@ -197,6 +235,7 @@ def create_app(settings: Settings | None = None, runtime: AppRuntime | None = No
             "telegram": _telegram_public(rt),
             "events": events,
             "llm": llm_public,
+            "tokens": tokens_public,
             "sources": rt.settings.public_dict()["sources"],
             "limits": rt.settings.public_dict()["limits"],
             "statuses": [{"value": s, "label": STATUS_LABELS[s]} for s in STATUS_ORDER],
@@ -415,10 +454,50 @@ def create_app(settings: Settings | None = None, runtime: AppRuntime | None = No
             raise HTTPException(409, f"Отправка не выполнена: {detail}")
         return {"ok": True, "result": result, "lead": get_lead(lead_id)}
 
+    @app.post("/api/settings/model")
+    def select_model(body: ModelSelectRequest):
+        configured = list(getattr(rt.llm, "configured_models", None) or [
+            rt.settings.nvidia_model, rt.settings.nvidia_fallback_model, rt.settings.nvidia_fallback_model_2,
+        ])
+        if body.model not in configured or not hasattr(rt.llm, "set_model"):
+            raise HTTPException(400, "Неизвестная модель")
+        rt.llm.set_model(body.model)
+        rt.db.set_setting("llm_model", body.model)
+        rt.db.log(None, None, "model_selected", f"Выбрана модель LLM: {MODEL_LABELS.get(body.model, body.model)}")
+        return {
+            "ok": True,
+            "selected_model": rt.llm.selected_model,
+            "model": rt.llm.model,
+            "label": MODEL_LABELS.get(body.model, body.model),
+        }
+
     # ------------------------------------------------------------------ telegram
     @app.get("/api/telegram/accounts")
     def telegram_accounts():
         return _telegram_public(rt)
+
+    @app.post("/api/telegram/accounts", status_code=201)
+    def add_telegram_account(body: TelegramAccountCreate):
+        try:
+            cfg = save_local_account(
+                rt.settings, name=body.name, api_id=body.api_id, api_hash=body.api_hash, phone=body.phone
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, "Не удалось сохранить локальный конфиг аккаунта") from exc
+        try:
+            if hasattr(rt.runtime, "sync_accounts_to_db"):
+                rt.runtime.sync_accounts_to_db()
+        except Exception:  # noqa: BLE001
+            pass
+        rt.db.log(
+            None, None, "telegram_account_saved",
+            f"Telegram-аккаунт «{cfg.name}» сохранён локально (данные не покидают ПК и не попадают в Git)",
+        )
+        public = _telegram_public(rt)
+        account = next((a for a in public["accounts"] if a["name"] == cfg.name), None)
+        return {"ok": True, "name": cfg.name, "account": account}
 
     @app.post("/api/telegram/login/start")
     def telegram_login_start(body: LoginStartRequest):

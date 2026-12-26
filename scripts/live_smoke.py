@@ -59,7 +59,8 @@ def main() -> int:
     llm = LLMClient(settings.nvidia_api_key, settings.nvidia_base_url, settings.nvidia_model,
                     timeout=settings.llm_timeout, max_retries=settings.llm_max_retries,
                     max_tokens=settings.llm_max_tokens, disable_thinking=settings.llm_disable_thinking,
-                    fallback_model=settings.nvidia_fallback_model)
+                    fallback_model=settings.nvidia_fallback_model,
+                    fallback_model_2=settings.nvidia_fallback_model_2)
     websearch = DuckDuckGoSource(http)
     search = SearchService(db, http, settings, websearch=websearch)
     enricher = Enricher(db, http, settings, websearch)

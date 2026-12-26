@@ -36,7 +36,12 @@
           </span>
           <span class="tg-arrow">→</span>
         </button>
-        <div class="llm-line" id="llm-line"></div>
+        <div class="model-picker">
+          <label class="model-label" for="model-select">Модель LLM</label>
+          <select id="model-select" class="model-select" title="Выберите модель для работы агента"></select>
+          <div class="model-hint" id="model-active"></div>
+        </div>
+        <div class="llm-line token-line" id="token-line"></div>
       </div>
     </aside>
 

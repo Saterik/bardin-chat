@@ -121,39 +121,147 @@ def test_token_threshold_500k_triggers_checkpoint_and_reset(db, settings, niche,
     session = make_session(db, niche["id"], token_limit=500_000)
     llm = FakeLLM([
         LLMResponse(content="a", total_tokens=500_000),  # reaches the 500k threshold in one call
-        LLMResponse(content="b", total_tokens=10),
+        LLMResponse(content="Краткий анализ чекпоинта: лид обработан, дальше следующий.", total_tokens=10),
+        LLMResponse(content="b", total_tokens=20),
     ])
     ctx = make_ctx(db, settings, session["id"], prompts_copy, llm)
     ctx.ask("Задача 1")
     # Threshold reached -> checkpoint saved BEFORE clearing, context cleared & rebuilt.
     assert ctx.resets == 1
-    assert ctx.tokens_used == 0
-    assert ctx.total_tokens == 500_000
+    # tokens_used now contains only the checkpoint-analysis call of the new context
+    assert ctx.tokens_used == 10
+    assert ctx.total_tokens == 500_010
     ckpt = json.loads((settings.sessions_dir / f"session_{session['id']}" / "context_searcher.json").read_text(encoding="utf-8"))
     assert ckpt["reason"] == "token_limit" and ckpt["tokens_used"] == 500_000
+    assert ckpt["checkpoint_analysis"].startswith("Краткий анализ чекпоинта")
     events = [e for e in db.list_events(session_id=session["id"]) if e["type"] == "context_reset"]
-    assert events and events[0]["data"]["reason"] == "token_limit"
-    # Context was rebuilt from instructions + summary + current task.
-    assert len(ctx.history) == 3
-    assert ctx.history[0]["role"] == "system" and ctx.history[2]["role"] == "user"
+    assert events and events[0]["data"]["reason"] == "token_limit" and events[0]["data"]["checkpoint_analyzed"] is True
+    # Second LLM call was the checkpoint analysis (fresh instructions + checkpoint data).
+    analysis_call = llm.calls[1]
+    assert "Достигнут лимит контекста" in analysis_call["messages"][-1]["content"]
+    assert "ЧЕКПОИНТ" in analysis_call["messages"][-1]["content"]
+    # Context was rebuilt from instructions + summary + checkpoint analysis + current task.
+    assert len(ctx.history) == 4
+    assert ctx.history[0]["role"] == "system" and ctx.history[3]["role"] == "user"
+    assert "Анализ чекпоинта" in ctx.history[2]["content"]
+    assert "Краткий анализ чекпоинта" in ctx.history[2]["content"]
     ctx.ask("Задача 2")
     assert llm.calls[-1]["messages"][0]["role"] == "system"
     assert "Задача 2" in llm.calls[-1]["messages"][-1]["content"]
-    assert ctx.tokens_used == 10 and ctx.resets == 1
+    assert "Краткий анализ чекпоинта" in llm.calls[-1]["messages"][2]["content"]
+    assert ctx.tokens_used == 30 and ctx.resets == 1
+    assert db.get_session(session["id"])["tokens_used"] == 500_030
+
+
+def test_token_limit_reset_rereads_instructions_and_analyzes_checkpoint(db, settings, niche, prompts_copy):
+    settings.token_limit = 1_000
+    session = make_session(db, niche["id"], token_limit=1_000)
+    llm = FakeLLM([
+        LLMResponse(content="a", total_tokens=900),
+        LLMResponse(content="checkpoint analysis text", total_tokens=50),
+        LLMResponse(content="b", total_tokens=20),
+    ])
+    ctx = make_ctx(db, settings, session["id"], prompts_copy, llm, token_limit=1_000)
+    ctx.update_state(last_action="обработан лид #7", cursor={"step": 2, "offset": 5})
+    ctx.ask("Задача 1")
+    assert ctx.resets == 0
+
+    # Instructions change on disk before the threshold triggers a reset.
+    system_file = prompts_copy / "system.md"
+    system_file.write_text(system_file.read_text(encoding="utf-8") + "\n\nИНСТРУКЦИЯ ПОСЛЕ 500K", encoding="utf-8")
+
+    # The prompt estimate pushes the context over the limit -> reset happens BEFORE the call.
+    ctx.ask("Очень длинная задача " + "x" * 4000)
+    assert ctx.resets == 1
+    assert len(llm.calls) == 3
+    # Call #2 is the checkpoint analysis: it uses freshly re-read instructions and the checkpoint.
+    analysis_call = llm.calls[1]
+    assert "ИНСТРУКЦИЯ ПОСЛЕ 500K" in analysis_call["messages"][0]["content"]
+    analysis_prompt = analysis_call["messages"][-1]["content"]
+    assert "Достигнут лимит контекста" in analysis_prompt
+    assert "обработан лид #7" in analysis_prompt and "step" in analysis_prompt
+    # Call #3 is the actual task, already with the new context (instructions + analysis).
+    task_call = llm.calls[2]
+    assert "ИНСТРУКЦИЯ ПОСЛЕ 500K" in task_call["messages"][0]["content"]
+    assert any("checkpoint analysis text" in m["content"] for m in task_call["messages"] if m["role"] == "system")
+    # After the task call the rebuilt 4-message context plus the task/user+assistant exchange.
+    assert len(task_call["messages"]) == 5
+    assert len(ctx.history) == 6
+    assert ctx.history[0]["role"] == "system" and ctx.history[3]["role"] == "user"
+    assert "checkpoint analysis text" in ctx.history[2]["content"]
+    assert ctx.state["checkpoint_analysis"] == "checkpoint analysis text"
+    # Checkpoint on disk contains the analysis; event is logged; tokens are counted.
+    ckpt = json.loads((settings.sessions_dir / f"session_{session['id']}" / "context_searcher.json").read_text(encoding="utf-8"))
+    assert ckpt["reason"] == "token_limit" and ckpt["checkpoint_analysis"] == "checkpoint analysis text"
+    assert db.list_context_checkpoints(session["id"])[0]["reason"] == "token_limit"
+    ev = [e for e in db.list_events(session_id=session["id"]) if e["type"] == "context_reset"][0]
+    assert ev["data"]["checkpoint_analyzed"] is True
+    assert "проанализирован" in ev["message"]
+    # 900 (first call) + 50 (analysis) + 20 (task) all counted in the session total.
+    assert db.get_session(session["id"])["tokens_used"] == 970
+    assert ctx.tokens_used == 50 + 20
+
+
+def test_token_limit_reset_falls_back_if_checkpoint_analysis_fails(db, settings, niche, prompts_copy):
+    settings.token_limit = 100_000
+    session = make_session(db, niche["id"], token_limit=100_000)
+    llm = FakeLLM([
+        LLMResponse(content="a", total_tokens=100_000),  # triggers reset immediately after the call
+        LLMError("analysis model timeout"),
+        LLMResponse(content="b", total_tokens=10),
+    ])
+    ctx = make_ctx(db, settings, session["id"], prompts_copy, llm, token_limit=100_000)
+    ctx.ask("Задача 1")
+    assert ctx.resets == 1
+    # Analysis failed, but the reset still completed with deterministic checkpoint analysis.
+    assert "Анализ чекпоинта без LLM" in ctx.history[2]["content"]
+    assert "LLMError" in ctx.history[2]["content"]
+    assert len(ctx.history) == 4
+    ctx.ask("Задача 2")
+    assert ctx.resets == 1
+    assert ctx.tokens_used == 10
+    ev = [e for e in db.list_events(session_id=session["id"]) if e["type"] == "context_reset"][0]
+    assert ev["data"]["checkpoint_analyzed"] is True
 
 
 def test_pre_call_threshold_check_resets_before_exceeding(db, settings, niche, prompts_copy):
     settings.token_limit = 1_000
     session = make_session(db, niche["id"], token_limit=1_000)
-    llm = FakeLLM([LLMResponse(content="a", total_tokens=900), LLMResponse(content="b", total_tokens=10)])
+    llm = FakeLLM([
+        LLMResponse(content="a", total_tokens=900),
+        LLMResponse(content="analysis", total_tokens=40),
+        LLMResponse(content="b", total_tokens=10),
+    ])
     ctx = make_ctx(db, settings, session["id"], prompts_copy, llm, token_limit=1_000)
     ctx.ask("Задача 1")
     assert ctx.tokens_used == 900 and ctx.resets == 0
     # Prompt estimate for the next call pushes the context over the threshold -> reset first.
     ctx.ask("Очень длинная задача " + "x" * 4000)
-    assert ctx.resets >= 1
+    assert ctx.resets == 1
+    assert len(llm.calls) == 3
+    assert "analysis" in ctx.history[2]["content"]
+    assert ctx.tokens_used == 50
     events = [e for e in db.list_events(session_id=session["id"]) if e["type"] == "context_reset"]
     assert events and events[0]["data"]["reason"] == "token_limit"
+
+
+def test_session_tokens_aggregate_across_workers_and_survive_resets(db, settings, niche, prompts_copy):
+    session = make_session(db, niche["id"])
+    llm1 = FakeLLM([LLMResponse(content="a", total_tokens=300)])
+    llm2 = FakeLLM([LLMResponse(content="b", total_tokens=120), LLMResponse(content="c", total_tokens=100)])
+    ctx1 = make_ctx(db, settings, session["id"], prompts_copy, llm1, role="searcher")
+    ctx2 = make_ctx(db, settings, session["id"], prompts_copy, llm2, role="outreach")
+    ctx1.ask("задача 1")
+    assert db.get_session(session["id"])["tokens_used"] == 300
+    ctx2.ask("задача 2")
+    # Session total is the sum across all worker contexts, not the last writer.
+    assert db.get_session(session["id"])["tokens_used"] == 420
+    # Checkpoint/reset of one context must not reset or overwrite the session aggregate.
+    ctx1.complete_subtask("следующая задача")
+    assert db.get_session(session["id"])["tokens_used"] == 420
+    ctx2.ask("задача 3")
+    assert db.get_session(session["id"])["tokens_used"] == 520
+    assert ctx1.total_tokens == 300 and ctx2.total_tokens == 220
 
 
 def test_subtask_reset_and_manual_reset(db, settings, niche, prompts_copy):
@@ -342,7 +450,84 @@ def test_default_llm_model_is_nemotron_550b():
 
     s = Settings()
     assert s.nvidia_model == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert s.nvidia_fallback_model == "nvidia/nemotron-3.5-lightning-30b-a3b"
+    assert s.nvidia_fallback_model == "moonshotai/kimi-k3.1-pro"
+    assert s.nvidia_fallback_model_2 == "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+
+def test_llm_client_multi_model_chain_and_timeout_switch():
+    p = "nvidia/nemotron-3-ultra-550b-a55b"
+    f1 = "moonshotai/kimi-k3.1-pro"
+    f2 = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    seen: list[str] = []
+
+    def handler_not_found(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body["model"])
+        if body["model"] in (p, f1):
+            return httpx.Response(404, json={
+                "status": 404, "title": "Not Found",
+                "detail": "Function 'abc': Not found for account 'xyz'",
+            })
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"total_tokens": 5},
+        })
+
+    switches: list[tuple[str, str]] = []
+    client = LLMClient(
+        "k", "https://api.example/v1", p,
+        fallback_model=f1, fallback_model_2=f2,
+        on_model_fallback=lambda o, n: switches.append((o, n)),
+        transport=httpx.MockTransport(handler_not_found), sleep=lambda s: None,
+    )
+    resp = client.chat([{"role": "user", "content": "hi"}])
+    assert resp.content == "ok"
+    assert seen == [p, f1, f2]
+    assert client.model == f2
+    assert switches == [(p, f1), (f1, f2)]
+
+    # Timeout on the first model switches to the next one immediately (no 3x wait).
+    seen2: list[str] = []
+
+    def handler_timeout(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen2.append(body["model"])
+        if body["model"] == p:
+            raise httpx.ReadTimeout("timeout", request=request)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "fallback ok"}}],
+            "usage": {"total_tokens": 3},
+        })
+
+    client2 = LLMClient(
+        "k", "https://api.example/v1", p, fallback_model=f1, fallback_model_2=f2,
+        max_retries=2, timeout=5,
+        transport=httpx.MockTransport(handler_timeout), sleep=lambda s: None,
+    )
+    resp2 = client2.chat([{"role": "user", "content": "hi"}])
+    assert resp2.content == "fallback ok"
+    assert seen2 == [p, f1]
+    assert client2.model == f1
+
+
+def test_llm_client_set_model_reorders_fallback_chain():
+    p = "nvidia/nemotron-3-ultra-550b-a55b"
+    f1 = "moonshotai/kimi-k3.1-pro"
+    f2 = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    client = LLMClient(
+        "k", "https://api.example/v1", p, fallback_model=f1, fallback_model_2=f2,
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})), sleep=lambda s: None,
+    )
+    assert client.configured_models == [p, f1, f2]
+    assert client.selected_model == p and client.model == p
+    client.set_model(f1)
+    assert client.selected_model == f1 and client.model == f1
+    assert client._model_chain == [f1, p, f2] and client._chain_index == 0
+    assert client.model_switched is False
+    client.set_model(f2)
+    assert client._model_chain == [f2, p, f1]
+    with pytest.raises(ValueError):
+        client.set_model("  ")
 
 
 def test_llm_client_retries_empty_reasoning_with_bigger_budget():

@@ -19,6 +19,7 @@
     drawerBusy: false,
     modalTelegramOpen: false,
     login: { name: null, stage: null, error: '', busy: false },
+    showAddAccount: false,
     eventsSig: '',
     pollBusy: false,
     searchTimer: null,
@@ -231,12 +232,17 @@
     const st = S.state;
     const sessions = st.sessions || [];
     const note = $('#workers-note');
+    const activeTokens = sessions.reduce((a, s) => a + Number(s.tokens_used || 0), 0);
     note.textContent = sessions.length
-      ? `Активных агентов: ${sessions.length} из ${st.limits.max_concurrent_sessions} · воркеров: ${sessions.reduce((a, s) => a + (s.workers || []).length, 0)}`
+      ? `Активных агентов: ${sessions.length} из ${st.limits.max_concurrent_sessions} · воркеров: ${sessions.reduce((a, s) => a + (s.workers || []).length, 0)} · токенов: ${fmtNum(activeTokens)}`
       : `Лимит одновременных агентов: ${st.limits.max_concurrent_sessions}`;
     const grid = $('#workers-grid');
     if (!sessions.length) {
-      grid.innerHTML = `<div class="workers-empty">Агент сейчас не запущен. Выберите нишу слева и нажмите <strong>«Запустить агента»</strong> — приложение создаст воркеров: поиск и анализ экспертов, подготовку и отправку сообщений, обработку ответов и повторных касаний. Ниши можно запускать параллельно.</div>`;
+      const last = (st.recent_sessions || [])[0];
+      const lastLine = last
+        ? `<div style="margin-top:8px;color:var(--faint);font-size:11.5px">Последняя сессия #${last.id} (${esc(last.niche_name || '')}): ${esc(last.status === 'stopped' ? 'остановлена' : last.status === 'completed' ? 'завершена' : last.status)} · токенов: ${fmtNum(last.tokens_used || 0)} · сбросов контекста: ${last.resets_count || 0}</div>`
+        : '';
+      grid.innerHTML = `<div class="workers-empty">Агент сейчас не запущен. Выберите нишу слева и нажмите <strong>«Запустить агента»</strong> — приложение создаст воркеров: поиск и анализ экспертов, подготовку и отправку сообщений, обработку ответов и повторных касаний. Ниши можно запускать параллельно.${lastLine}</div>`;
       return;
     }
     grid.innerHTML = sessions.map((s) => {
@@ -271,7 +277,7 @@
             </div>
           </div>
           <div class="worker-token-row">
-            <span title="Израсходовано токенов / порог сброса контекста">${fmtNum(s.tokens_used || 0)} / ${fmtNum(tokenLimit)} ток.</span>
+            <span title="Израсходовано токенов за сессию (всеми воркерами) / порог сброса контекста">${fmtNum(s.tokens_used || 0)} / ${fmtNum(tokenLimit)} ток.</span>
             <div class="token-bar"><i style="width:${tokenPct}%"></i></div>
             <span title="Количество сбросов контекста">сбросов: ${s.resets_count || 0}</span>
           </div>
@@ -298,14 +304,60 @@
     }
   }
 
+  const MODEL_SHORT = {
+    'nvidia/nemotron-3-ultra-550b-a55b': 'Nemotron 550B',
+    'moonshotai/kimi-k3.1-pro': 'Kimi K3.1 Pro',
+    'nvidia/nemotron-3.5-lightning-30b-a3b': 'Nemotron Lightning 30B',
+  };
+  function shortModel(id) {
+    if (!id) return '';
+    return MODEL_SHORT[id] || id;
+  }
+
   function renderLlmLine() {
     const llm = S.state.llm || {};
-    const el = $('#llm-line');
-    if (llm.configured) {
-      el.innerHTML = `<span class="dot"></span><span title="${esc(llm.base_url)}">LLM: ${esc(llm.model)}</span>`;
-    } else {
-      el.innerHTML = `<span class="dot off"></span><span>LLM-ключ не задан — работает базовый режим</span>`;
+    const sel = $('#model-select');
+    const hint = $('#model-active');
+    if (!sel || !hint) return;
+    if (!llm.configured) {
+      if (sel.dataset.sig !== 'no-key') {
+        sel.innerHTML = '<option value="">LLM-ключ не задан</option>';
+        sel.dataset.sig = 'no-key';
+      }
+      sel.disabled = true;
+      hint.textContent = 'Работает базовый режим без LLM';
+      return;
     }
+    sel.disabled = false;
+    const options = (llm.available_models && llm.available_models.length)
+      ? llm.available_models
+      : (llm.models || [llm.model]).map((id) => ({ id, label: shortModel(id) }));
+    const sig = options.map((o) => o.id + '|' + o.label).join(',');
+    if (sel.dataset.sig !== sig) {
+      sel.innerHTML = options.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
+      sel.dataset.sig = sig;
+    }
+    const selected = llm.selected_model || llm.configured_model || llm.model;
+    if (document.activeElement !== sel || !sel.value) sel.value = selected;
+    if (sel.value !== selected && options.some((o) => o.id === selected)) sel.value = selected;
+    const active = shortModel(llm.model);
+    const selectedLabel = shortModel(selected);
+    if (llm.model_fallback_used && llm.model !== selected) {
+      hint.textContent = `Сейчас отвечает: ${active}`;
+      hint.title = `Выбрана «${selectedLabel}», но она недоступна или не отвечает — автоматически используется «${active}»`;
+    } else {
+      hint.textContent = `Активна: ${selectedLabel}`;
+      hint.title = `Запасные модели: ${(llm.models || []).map(shortModel).filter(Boolean).join(' → ')}`;
+    }
+  }
+
+  function renderTokens() {
+    const t = S.state.tokens || {};
+    const el = $('#token-line');
+    if (!el) return;
+    const used = Number(t.used || 0);
+    const limit = Number(t.limit || (S.state.limits && S.state.limits.token_limit) || 500000);
+    el.innerHTML = `<span class="dot" style="background:${used > 0 ? 'var(--accent)' : '#b8b2a6'}"></span><span title="Использовано токенов LLM за всё время / максимум контекста (сброс на 500 000)">Токены: <strong>${fmtNum(used)}</strong> / ${fmtNum(limit)}</span>`;
   }
 
   function renderStatusFilter() {
@@ -657,6 +709,32 @@
     return 'нужен вход';
   }
 
+  function telegramAddFormHtml() {
+    return `
+      <form id="tg-add-form" class="form" style="padding:0;gap:10px" autocomplete="off">
+        <div class="tg-note">
+          Введите данные один раз — они сохранятся локально в <code>data/accounts.json</code> (файл не попадает в Git и не отдаётся API).
+          <code>api_id</code> и <code>api_hash</code> берутся на <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools.
+          <br>Прокси не нужен: используется прямое подключение вашего ПК (если на ПК включён VPN, трафик идёт через него).
+        </div>
+        <label>Телефон
+          <input id="tg-add-phone" type="tel" placeholder="+79990000000" required>
+        </label>
+        <label>api_id
+          <input id="tg-add-api-id" type="number" inputmode="numeric" placeholder="123456" required>
+        </label>
+        <label>api_hash
+          <input id="tg-add-api-hash" type="text" placeholder="api_hash с my.telegram.org" required autocomplete="off">
+        </label>
+        <label>Имя аккаунта <span class="hint">необязательно; по умолчанию main</span>
+          <input id="tg-add-name" type="text" placeholder="main" maxlength="32">
+        </label>
+        <div class="form-actions" style="justify-content:flex-start">
+          <button type="submit" class="btn primary">Получить код в Telegram →</button>
+        </div>
+      </form>`;
+  }
+
   function renderTelegramModal() {
     const tg = (S.state && S.state.telegram) || {};
     const accounts = tg.accounts || [];
@@ -664,25 +742,7 @@
     const login = S.login;
     let html = '';
     if (!accounts.length) {
-      html += `
-        <div class="tg-note">
-          Telegram-аккаунты задаются в локальном файле <code>data/accounts.json</code> — он не попадает в Git и не отдаётся API.
-          Укажите <code>api_id</code> и <code>api_hash</code> с my.telegram.org и номер телефона, затем перезапустите приложение и войдите по коду.
-        </div>
-        <pre class="code-block">{
-  "accounts": [
-    {
-      "name": "main",
-      "api_id": 123456,
-      "api_hash": "ваш_api_hash",
-      "phone": "+79990000000",
-      "warmed": false,
-      "daily_limit": 40,
-      "proxy": null
-    }
-  ]
-}</pre>
-        <div class="tg-note">Можно добавить несколько прогретых аккаунтов (у каждого свой прокси). Отправка идёт от имени пользователя через MTProto (Telethon), не через Bot API.</div>`;
+      html += telegramAddFormHtml();
     } else {
       html += `<div class="tg-note">${esc(tg.instructions || '')}</div>`;
       for (const acc of accounts) {
@@ -729,22 +789,57 @@
             ${actions ? `<div class="tg-account-actions" style="${isLoginHere ? 'display:block' : ''}">${actions}</div>` : ''}
           </div>`;
       }
+      if (S.showAddAccount) {
+        html += telegramAddFormHtml();
+      } else {
+        html += `<div><button class="btn small ghost" data-tg-action="toggle-add-account">+ Добавить / изменить аккаунт</button></div>`;
+      }
       html += `<div class="tg-note">Лимиты: холодные DM — 45–120 сек между сообщениями, 40/день для нового аккаунта и 80–150 для прогретого, партии по 10 с паузой 2–5 мин. Тёплые DM — 15–30/час. FloodWait: ожидание +30%, второй раз за день — темп −20%, третий — стоп на 24 часа.</div>`;
     }
     body.innerHTML = html;
-    const firstInput = body.querySelector('#tg-code-input, #tg-password-input');
+    const firstInput = body.querySelector('#tg-code-input, #tg-password-input, #tg-add-phone');
     if (firstInput && !login.busy) firstInput.focus();
   }
 
   function openTelegramModal() {
     S.modalTelegramOpen = true;
+    S.showAddAccount = false;
     $('#modal-telegram').classList.remove('hidden');
     renderTelegramModal();
   }
   function closeTelegramModal() {
     S.modalTelegramOpen = false;
+    S.showAddAccount = false;
     S.login = { name: null, stage: null, error: '', busy: false };
     $('#modal-telegram').classList.add('hidden');
+  }
+
+  async function submitTelegramAccount(ev) {
+    ev.preventDefault();
+    const name = ($('#tg-add-name')?.value || '').trim();
+    const phone = ($('#tg-add-phone')?.value || '').trim();
+    const apiIdRaw = ($('#tg-add-api-id')?.value || '').trim();
+    const apiId = Number(apiIdRaw);
+    const apiHash = ($('#tg-add-api-hash')?.value || '').trim();
+    if (!phone || !apiIdRaw || !Number.isFinite(apiId) || apiId <= 0 || !apiHash) {
+      toast('Заполните телефон, api_id и api_hash', 'error');
+      return;
+    }
+    const btn = ev.target.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/telegram/accounts', {
+        method: 'POST',
+        body: { name: name || null, phone, api_id: apiId, api_hash: apiHash },
+      });
+      S.showAddAccount = false;
+      toast(`Аккаунт «${res.name}» сохранён. Отправляю код в Telegram…`, 'ok');
+      await refreshState();
+      await telegramAction('start-login', res.name);
+    } catch (e) {
+      toast(e.message, 'error');
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function telegramAction(action, name, button) {
@@ -795,6 +890,9 @@
         await api(`/api/telegram/accounts/${encodeURIComponent(name)}/resume`, { method: 'POST' });
         toast('Аккаунт возобновлён', 'ok');
         await refreshState();
+        renderTelegramModal();
+      } else if (action === 'toggle-add-account') {
+        S.showAddAccount = !S.showAddAccount;
         renderTelegramModal();
       }
     } catch (e) {
@@ -904,6 +1002,7 @@
       renderWorkers();
       renderTelegramSidebar();
       renderLlmLine();
+      renderTokens();
       if (S.tab === 'events') renderEvents();
       await refreshLeads();
       if (S.openLeadId && !S.drawerBusy) {
@@ -957,6 +1056,18 @@
     $('#btn-stop').addEventListener('click', stopSelectedSession);
     $('#btn-reset-context').addEventListener('click', () => resetContext(null));
     $('#btn-telegram').addEventListener('click', openTelegramModal);
+    $('#model-select').addEventListener('change', async (ev) => {
+      const model = ev.target.value;
+      if (!model) return;
+      try {
+        const res = await api('/api/settings/model', { method: 'POST', body: { model } });
+        toast(`Выбрана модель: ${res.label || shortModel(model)}`, 'ok');
+        await refreshState();
+      } catch (e) {
+        toast(e.message, 'error');
+        await refreshState();
+      }
+    });
 
     // close buttons / backdrops
     document.addEventListener('click', (ev) => {
@@ -1053,6 +1164,9 @@
       if (!btn) return;
       telegramAction(btn.dataset.tgAction, btn.dataset.name, btn);
     });
+    $('#telegram-modal-body').addEventListener('submit', (ev) => {
+      if (ev.target && ev.target.id === 'tg-add-form') submitTelegramAccount(ev);
+    });
     $('#telegram-modal-body').addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter') return;
       if (ev.target.id === 'tg-code-input') {
@@ -1083,9 +1197,11 @@
       if (nid) { S.selectedNicheId = nid; localStorage.setItem('bardin.niche', String(nid)); }
     }
     if (params.get('lead')) S.initialLeadId = Number(params.get('lead')) || null;
+    const openTelegramOnBoot = params.get('telegram') === '1';
     bind();
     refreshState().then(() => {
       if (S.initialLeadId) openLead(S.initialLeadId);
+      if (openTelegramOnBoot) openTelegramModal();
     });
     setInterval(poll, 2500);
   }

@@ -159,11 +159,12 @@ class ContextManager:
                 self.db.add_context_checkpoint(
                     self.session_id, self.role, reason, self.tokens_used, summary, data
                 )
+                # tokens_used in the session is an aggregate across all workers,
+                # so it is incremented atomically elsewhere and never overwritten here.
                 self.db.update_session(
                     self.session_id,
                     checkpoint=data,
                     summary=summary,
-                    tokens_used=self.total_tokens,
                 )
             except Exception as exc:  # noqa: BLE001 - DB failure also aborts reset
                 raise ContextCheckpointError(f"Не удалось записать чекпоинт в БД: {exc}") from exc
@@ -171,18 +172,97 @@ class ContextManager:
             return data
 
     # ------------------------------------------------------------- build/reset
-    def _build_history(self, task: str) -> None:
-        instructions = self.load_instructions()  # re-read from files
-        summary = self.progress_summary()
+    def _build_history(
+        self,
+        task: str,
+        *,
+        instructions: str | None = None,
+        summary: str | None = None,
+        checkpoint_analysis: str = "",
+    ) -> None:
+        if instructions is None:
+            instructions = self.load_instructions()  # re-read from files
+        if summary is None:
+            summary = self.progress_summary()
         self.state["current_task"] = task
         self.history = [
             {"role": "system", "content": instructions},
             {"role": "system", "content": "Краткая сводка прогресса (из файла сессии):\n" + summary},
-            {"role": "user", "content": f"Текущая задача: {task}"},
         ]
+        if checkpoint_analysis:
+            self.history.append(
+                {
+                    "role": "system",
+                    "content": "Анализ чекпоинта после достижения лимита контекста "
+                               "(инструкции перечитаны заново, продолжай с этого места без дублей):\n"
+                               + checkpoint_analysis,
+                }
+            )
+        self.history.append({"role": "user", "content": f"Текущая задача: {task}"})
 
-    def reset(self, reason: str, task: str | None = None) -> dict[str, Any]:
-        """Checkpoint → clear history → rebuild context from instructions + summary + task."""
+    def _analyze_checkpoint(
+        self,
+        checkpoint_data: dict[str, Any],
+        instructions: str,
+        summary: str,
+        next_task: str,
+    ) -> str:
+        """LLM review of the saved checkpoint with freshly re-read instructions.
+
+        Called when the context token limit is reached. If the LLM is unavailable
+        or fails, a deterministic checkpoint analysis is returned instead so the
+        reset can always complete.
+        """
+        state = dict(checkpoint_data.get("state") or {})
+        state.pop("checkpoint_analysis", None)
+        payload = {
+            "reason": checkpoint_data.get("reason"),
+            "role": self.role,
+            "tokens_before_reset": checkpoint_data.get("tokens_used"),
+            "limit": self.token_limit,
+            "session_summary": summary,
+            "worker_state": state,
+            "next_task": next_task,
+        }
+        prompt = (
+            "Достигнут лимит контекста (500 000 токенов). Перед сбросом контекста проанализируй "
+            "сохранённый чекпоинт сессии и кратко зафиксируй план продолжения. Опирайся только на чекпоинт, "
+            "не выдумывай данные. Верни обычный текст (не JSON), до 1200 символов, по пунктам:\n"
+            "1) что уже сделано;\n2) что осталось / что в работе;\n3) следующий конкретный шаг;\n"
+            "4) важные ограничения и ошибки;\n5) что нельзя дублировать.\n\n"
+            "ЧЕКПОИНТ:\n" + json.dumps(payload, ensure_ascii=False)[:8000]
+        )
+        messages = [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": prompt},
+        ]
+        try:
+            resp = self.llm.chat(messages, temperature=0.2, max_tokens=900, json_mode=False)
+            text = (getattr(resp, "content", "") or "").strip()
+            if not text:
+                raise ValueError("пустой ответ LLM")
+            used = int(
+                getattr(resp, "total_tokens", 0)
+                or (estimate_messages_tokens(messages) + estimate_tokens(text))
+            )
+            self.tokens_used += used
+            self.total_tokens += used
+            self.db.add_session_tokens(self.session_id, used)
+            return text[:2500]
+        except Exception as exc:  # noqa: BLE001 - analysis must never block the reset
+            errors = state.get("errors") or []
+            last_err = ""
+            if errors:
+                last_err = f" Последняя ошибка: {str(errors[-1].get('error', ''))[:200]}."
+            return (
+                f"Анализ чекпоинта без LLM ({type(exc).__name__}: {str(exc)[:160]}). "
+                f"Сводка прогресса: {summary}. Следующая задача: {next_task}.{last_err} "
+                "Продолжай с текущего места, не создавай дублей."
+            )[:2500]
+
+    def reset(self, reason: str, task: str | None = None, *, analyze_checkpoint: bool | None = None) -> dict[str, Any]:
+        """Checkpoint → clear history → (on token limit: re-read instructions + analyze
+        checkpoint) → rebuild context from instructions + summary + analysis + task."""
         with self.lock:
             next_task = task or self.state.get("current_task") or "Продолжи работу с текущего места без дублей."
             tokens_before = self.tokens_used
@@ -194,19 +274,57 @@ class ContextManager:
             self.resets = int(session.get("resets_count") or 0) + 1
             self.state["last_reset_reason"] = reason
             self.state["last_reset_at"] = now_iso()
-            self._build_history(next_task)
-            self.db.update_session(self.session_id, resets_count=self.resets, tokens_used=self.total_tokens)
+
+            # Re-read instructions from disk AFTER the checkpoint is safely saved.
+            instructions = self.load_instructions()
+            summary = self.progress_summary()
+
+            do_analyze = (reason == "token_limit") if analyze_checkpoint is None else analyze_checkpoint
+            analysis_text = ""
+            if do_analyze:
+                analysis_text = self._analyze_checkpoint(data, instructions, summary, next_task)
+                self.state["checkpoint_analysis"] = analysis_text
+                self.state["checkpoint_analysis_at"] = now_iso()
+                data["checkpoint_analysis"] = analysis_text
+                # Persist the analysis next to the checkpoint (best effort).
+                try:
+                    path = self.checkpoint_path()
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                    os.replace(tmp, path)
+                    self.db.update_session(self.session_id, checkpoint=data, summary=summary)
+                except OSError:
+                    pass
+
+            self._build_history(
+                next_task,
+                instructions=instructions,
+                summary=summary,
+                checkpoint_analysis=analysis_text,
+            )
+            self.db.update_session(self.session_id, resets_count=self.resets)
+            if analysis_text:
+                msg = (
+                    f"Контекст ({self.role}) сброшен: {reason}. Чекпоинт сохранён, инструкции перечитаны, "
+                    f"чекпоинт проанализирован, контекст пересобран (сводка + анализ + задача)."
+                )
+            else:
+                msg = (
+                    f"Контекст ({self.role}) сброшен: {reason}. Чекпоинт сохранён, инструкции перечитаны, "
+                    f"сводка прогресса пересобрана."
+                )
             self.db.log(
                 self.session_id,
                 None,
                 "context_reset",
-                f"Контекст ({self.role}) сброшен: {reason}. Чекпоинт сохранён, инструкции перечитаны, "
-                f"сводка прогресса пересобрана.",
+                msg,
                 data={
                     "role": self.role,
                     "reason": reason,
                     "tokens_before": tokens_before,
                     "resets": self.resets,
+                    "checkpoint_analyzed": bool(analysis_text),
+                    "checkpoint_analysis": analysis_text[:800],
                 },
             )
             return data
@@ -282,7 +400,8 @@ class ContextManager:
             self.total_tokens += used
             self.history.append({"role": "user", "content": task})
             self.history.append({"role": "assistant", "content": resp.content})
-            self.db.update_session(self.session_id, tokens_used=self.total_tokens)
+            # Aggregate across all worker contexts of the session (atomic increment).
+            self.db.add_session_tokens(self.session_id, used)
             if self.tokens_used >= self.token_limit:
                 # Threshold reached: checkpoint and clear immediately.
                 self.reset("token_limit", task)

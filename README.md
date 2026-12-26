@@ -63,13 +63,16 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```env
 NVIDIA_API_KEY=nvapi-...
 NVIDIA_MODEL=nvidia/nemotron-3-ultra-550b-a55b
-NVIDIA_FALLBACK_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+NVIDIA_FALLBACK_MODEL=moonshotai/kimi-k3.1-pro
+NVIDIA_FALLBACK_MODEL_2=nvidia/nemotron-3.5-lightning-30b-a3b
 NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
 ```
 
-Если выбранная модель есть в списке `/v1/models`, но недоступна для вашего ключа
-(NVIDIA отвечает `Function ... not found for account`), клиент автоматически один раз
-переключается на `NVIDIA_FALLBACK_MODEL` и пишет событие `llm_model_fallback` в журнал.
+Цепочка моделей: **Nemotron 550B → Kimi K3.1 Pro → Nemotron Lightning 30B**. Если модель
+есть в списке `/v1/models`, но недоступна для ключа (`Function ... not found for account`)
+или не отвечает после ретраев, клиент автоматически переключается на следующую и пишет
+событие `llm_model_fallback` в журнал. В левом нижнем углу приложения всегда показаны
+модели и суммарный расход токенов: `Токены: X / 500 000`.
 
 Модель можно заменить на любую доступную в NVIDIA API (чат-модель). Если ключ не задан,
 приложение продолжает работать в базовом режиме: карточки собираются, анализ и сообщения
@@ -77,7 +80,18 @@ NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
 
 ### 2. Telegram-аккаунт (userbot, MTProto)
 
-Скопируйте `data/accounts.example.json` → `data/accounts.json` и заполните:
+**Самый простой способ (без редактирования файлов):** запустите приложение → нажмите карточку
+**Telegram** внизу слева → введите телефон, `api_id` и `api_hash` (берутся на
+<https://my.telegram.org> → API development tools) → **«Получить код в Telegram»** → введите
+код из Telegram/SMS (и облачный пароль, если включена 2FA). Данные автоматически сохранятся
+в локальный `data/accounts.json` (он в `.gitignore` и не отдаётся API), сессия — в
+`data/telegram_sessions/`.
+
+**Прокси не нужен:** по умолчанию используется прямое подключение вашего ПК. Если на ПК
+включён VPN (WireGuard/OpenVPN/системный VPN Windows), трафик Telethon автоматически идёт
+через него. Поле `proxy` нужно только для отдельных аккаунтов со своими прокси.
+
+Можно также заполнить `data/accounts.json` вручную (образец — `data/accounts.example.json`):
 
 ```json
 {
@@ -98,13 +112,13 @@ NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
 * `api_id`, `api_hash` — с <https://my.telegram.org> → API development tools.
 * `warmed: false` → лимит 40 холодных DM/день; `warmed: true` → 100/день (диапазон 80–150,
   можно задать `daily_limit` вручную).
-* `proxy` (необязательно): `{"proxy_type": "socks5", "addr": "1.2.3.4", "port": 1080, "username": "", "password": ""}`.
-* Несколько аккаунтов — просто добавьте объекты в массив; каждый работает через свой прокси,
-  отправка балансируется по наименее загруженному.
+* `proxy` (необязательно, по умолчанию `null` — прямое подключение ПК / VPN ПК):
+  `{"proxy_type": "socks5", "addr": "1.2.3.4", "port": 1080, "username": "", "password": ""}`.
+* Несколько аккаунтов — просто добавьте объекты в массив (или через кнопку «+ Добавить аккаунт»
+  в окне Telegram); отправка балансируется по наименее загруженному.
 
-После запуска приложения нажмите карточку **Telegram** внизу слева → **«Войти по коду»** →
-введите код из Telegram/SMS → при 2FA введите облачный пароль. Сессия сохранится в
-`data/telegram_sessions/<name>.session`. Дальше агент работает автономно.
+После входа сессия сохранится в `data/telegram_sessions/<name>.session`, и дальше агент
+работает автономно. Отправка идёт от имени пользователя через MTProto (Telethon), не через Bot API.
 
 ### 3. TGStat (необязательно)
 

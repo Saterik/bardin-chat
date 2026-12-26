@@ -32,12 +32,16 @@ class AppRuntime:
             max_tokens=settings.llm_max_tokens,
             disable_thinking=settings.llm_disable_thinking,
             fallback_model=settings.nvidia_fallback_model,
+            fallback_model_2=settings.nvidia_fallback_model_2,
             on_model_fallback=lambda old, new: self.db.log(
                 None, None, "llm_model_fallback",
                 f"Модель «{old}» недоступна для этого API-ключа — автоматически переключились на «{new}»",
                 level="warn",
             ),
         )
+        saved_model = self.db.get_setting("llm_model")
+        if saved_model and saved_model in self.llm.configured_models:
+            self.llm.set_model(saved_model)
         self.runtime = TelegramRuntime(settings, self.db)
         self.websearch = DuckDuckGoSource(self.http)
         self.enricher = Enricher(self.db, self.http, settings, self.websearch)

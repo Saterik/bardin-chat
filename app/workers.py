@@ -265,9 +265,11 @@ class WorkerManager:
             f"Сессия #{session_id} завершена со статусом «{status}»",
             level="success" if status == "completed" else ("warn" if status == "stopped" else "error"),
         )
-        self.db.update_session(session_id, status=status, ended_at=now_iso())
+        # Remove from the live registry BEFORE writing the final DB status, so the
+        # UI can never observe "in-memory live + DB stopped" and resurrect the session.
         with self._lock:
             self._sessions.pop(session_id, None)
+        self.db.update_session(session_id, status=status, ended_at=now_iso())
 
     # ------------------------------------------------------------------ manual context reset
     def reset_context(self, session_id: int | None = None, role: str | None = None) -> dict[str, Any]:
@@ -638,7 +640,10 @@ class WorkerManager:
         worker must stay visible in the UI and remain stoppable.
         """
         with self._lock:
-            live_ids = set(self._sessions.keys())
+            live_ids = {
+                sid for sid, state in self._sessions.items()
+                if any(t.is_alive() for t in state.get("threads", []))
+            }
         db_sessions = {s["id"]: s for s in self.db.list_sessions(active_only=True, limit=100)}
         for sid in sorted(live_ids):
             if sid in db_sessions:

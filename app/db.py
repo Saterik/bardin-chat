@@ -493,6 +493,15 @@ class Database:
         params.append(limit)
         return [self._hydrate_session(r) for r in self.query(sql, params)]  # type: ignore[misc]
 
+    def add_session_tokens(self, session_id: int, delta: int) -> None:
+        """Atomically add LLM tokens to the session total (shared by all workers)."""
+        if delta <= 0:
+            return
+        self.execute(
+            "UPDATE sessions SET tokens_used = tokens_used + ? WHERE id = ?",
+            (int(delta), session_id),
+        )
+
     def update_session(self, session_id: int, **fields: Any) -> dict[str, Any] | None:
         allowed = {
             "status", "tokens_used", "resets_count", "checkpoint", "summary", "error",
@@ -859,6 +868,10 @@ class Database:
             (to_iso(now), limit),
         )
         return [self._hydrate_lead(r) for r in rows]  # type: ignore[misc]
+
+    def total_tokens_used(self) -> int:
+        row = self.query_one("SELECT COALESCE(SUM(tokens_used), 0) AS s FROM sessions")
+        return int(row["s"]) if row else 0
 
     def global_counters(self) -> dict[str, int]:
         leads = self.query_one("SELECT COUNT(*) AS c FROM leads")

@@ -454,6 +454,91 @@ def test_api_leads_detail_patch_and_manual_actions(api_env):
         assert times == sorted(times)  # chronological
 
 
+def test_api_model_selection_dropdown(api_env):
+    app, rt, s = api_env
+    with TestClient(app) as client:
+        state = client.get("/api/state").json()
+        llm = state["llm"]
+        assert llm["selected_model"] == "test/model"
+        ids = [m["id"] for m in llm["available_models"]]
+        assert ids == ["test/model", "moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+        labels = {m["id"]: m["label"] for m in llm["available_models"]}
+        assert labels["moonshotai/kimi-k3.1-pro"] == "Kimi K3.1 Pro"
+        assert labels["nvidia/nemotron-3.5-lightning-30b-a3b"] == "Nemotron Lightning 30B"
+
+        r = client.post("/api/settings/model", json={"model": "moonshotai/kimi-k3.1-pro"})
+        assert r.status_code == 200
+        data = r.json()
+        assert data["selected_model"] == "moonshotai/kimi-k3.1-pro"
+        assert data["model"] == "moonshotai/kimi-k3.1-pro"
+        assert data["label"] == "Kimi K3.1 Pro"
+        assert rt.llm.model == "moonshotai/kimi-k3.1-pro"
+        assert rt.llm._model_chain == ["moonshotai/kimi-k3.1-pro", "test/model", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+        assert rt.db.get_setting("llm_model") == "moonshotai/kimi-k3.1-pro"
+        state2 = client.get("/api/state").json()
+        assert state2["llm"]["selected_model"] == "moonshotai/kimi-k3.1-pro"
+        assert any(e["type"] == "model_selected" for e in client.get("/api/events").json()["items"])
+        assert client.post("/api/settings/model", json={"model": "unknown/model"}).status_code == 400
+        assert rt.llm.selected_model == "moonshotai/kimi-k3.1-pro"
+
+        # Selection persists across app restarts (saved in local DB settings).
+        rt2 = AppRuntime(s)
+        try:
+            assert rt2.llm.selected_model == "moonshotai/kimi-k3.1-pro"
+            assert rt2.llm.model == "moonshotai/kimi-k3.1-pro"
+        finally:
+            rt2.http.close()
+            rt2.llm.close()
+
+
+def test_api_add_telegram_account_locally_and_simplified_login(api_env):
+    app, rt, s = api_env
+    with TestClient(app) as client:
+        # Empty name -> default name for an additional account.
+        r = client.post("/api/telegram/accounts", json={
+            "name": "", "phone": "+79991112233", "api_id": 123456, "api_hash": "secret-hash-xyz",
+        })
+        assert r.status_code == 201, r.text
+        data = r.json()
+        assert data["name"] == "account"
+        assert "secret-hash-xyz" not in r.text
+        assert data["account"]["phone_masked"].endswith("2233")
+        assert "api_hash" not in data["account"] and "api_id" not in data["account"]
+        # Saved to the local (gitignored) accounts.json; the existing main account is kept.
+        assert s.accounts_path.exists()
+        raw = json.loads(s.accounts_path.read_text(encoding="utf-8"))
+        names = [a["name"] for a in raw["accounts"]]
+        assert "account" in names and "main" in names
+        stored = next(a for a in raw["accounts"] if a["name"] == "account")
+        assert stored["api_hash"] == "secret-hash-xyz" and stored["proxy"] is None
+        # Settings in memory are updated -> runtime can immediately log in.
+        cfg = rt.runtime.account_config("account")
+        assert cfg is not None and cfg.api_id == 123456 and cfg.phone == "+79991112233"
+        assert cfg.proxy is None  # direct PC connection / Windows VPN, no proxy
+
+        state = client.get("/api/state").json()
+        accounts = {a["name"]: a for a in state["telegram"]["accounts"]}
+        assert "account" in accounts and "main" in accounts
+        assert accounts["account"]["phone_masked"].endswith("2233")
+        assert "secret-hash-xyz" not in json.dumps(state)
+        assert state["telegram"]["instructions"].count("Прокси не нужен") == 1
+
+        # Updating an existing account (same name) overwrites credentials, not duplicates.
+        r2 = client.post("/api/telegram/accounts", json={
+            "name": "main", "phone": "+79990001122", "api_id": 222, "api_hash": "new-hash-main",
+        })
+        assert r2.status_code == 201 and r2.json()["name"] == "main"
+        raw2 = json.loads(s.accounts_path.read_text(encoding="utf-8"))
+        assert len(raw2["accounts"]) == 2
+        main_cfg = rt.runtime.account_config("main")
+        assert main_cfg.api_id == 222 and main_cfg.phone == "+79990001122" and main_cfg.api_hash == "new-hash-main"
+
+        # Validation errors.
+        assert client.post("/api/telegram/accounts", json={"phone": "123", "api_id": 1, "api_hash": "h"}).status_code == 400
+        assert client.post("/api/telegram/accounts", json={"phone": "+79990000000", "api_id": 0, "api_hash": "h"}).status_code == 400
+        assert client.post("/api/telegram/accounts", json={"phone": "+79990000000", "api_id": 1, "api_hash": ""}).status_code == 400
+
+
 def test_api_telegram_endpoints(api_env):
     app, rt, s = api_env
     with TestClient(app) as client:
