@@ -183,6 +183,12 @@ def test_validate_first_message_rules():
         "Нашел ваш Telegram-канал", "Нашел ваш Telegram-канал и изучил, чем вы занимаетесь: психолог"
     )
     assert validate_first_message(robotic2, lead)[0] is False
+    robotic3 = valid_first_message().replace(
+        "Нашел ваш Telegram-канал, посмотрел публикации и сайт, чтобы понять, как у вас сейчас выстроен маркетинг.",
+        "Нашел ваш Telegram-канал и посмотрел публикации — сразу видно, что вы говорите с аудиторией на одном языке 🙂",
+    )
+    ok, reason = validate_first_message(robotic3, lead)
+    assert not ok and "карточк" in reason
 
     # Formatting: one merged wall of text must be rejected.
     merged = " ".join(valid_first_message().split("\n"))
@@ -239,8 +245,11 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     assert MIN_FIRST <= len(msg2) <= MAX_FIRST
     assert msg2.startswith("Марк, добрый день!")
     assert "клуб «Бартон»" in msg2  # one natural product detail, not a data dump
-    assert "Скажите, можем обсудить это сейчас тут, в переписке?" in msg2
-    for bad in ("чем вы занимаетесь", "Обратил внимание:", "На вашем канале около", "Увидел, что у вас уже есть:"):
+    assert "Скажите, можем обсудить это прямо здесь, в переписке?" in msg2
+    for bad in (
+        "чем вы занимаетесь", "Обратил внимание:", "На вашем канале около",
+        "Увидел, что у вас уже есть:", "сразу видно, что вы говорите с аудиторией на одном языке",
+    ):
         assert bad not in msg2
     ok, reason = validate_first_message(msg2, lead)
     assert ok, reason
@@ -249,7 +258,10 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     assert 6 <= len(paragraphs) <= 11, len(paragraphs)
     assert "В одном из проектов в этой нише удалось выйти на 3 250 000 рублей выручки." in msg2
     assert "беру на себя" in msg2
-    assert "Сейчас нет цели вам что-то продать" in msg2
+    # No-selling-intent paragraph goes after the case and before the final question.
+    assert "у меня нет цели вам что-то продать или навязать" in msg2
+    assert "приходит много похожих сообщений и спама" in msg2
+    assert msg2.index("3 250 000") < msg2.index("нет цели вам что-то продать") < msg2.index("прямо здесь, в переписке")
 
     # Informal infobiz niche gets the «ты» variant like example 6.
     infobiz_lead = lead_with_analysis(db, niche, niche_label="Продюсирование и запуски", name="Кама")
@@ -409,7 +421,7 @@ def test_fallback_keeps_cta_and_fits_limit_even_with_many_facts(db, niche):
     }
     msg = fallback_first_message(heavy)
     assert MIN_FIRST <= len(msg) <= MAX_FIRST, len(msg)
-    assert msg.endswith("Скажите, можем обсудить это сейчас тут, в переписке?")
+    assert msg.endswith("Скажите, можем обсудить это прямо здесь, в переписке?")
     assert msg.startswith("Марк, добрый день!")
     assert len([p for p in msg.split("\n\n") if p.strip()]) >= 4
     ok, reason = validate_first_message(msg, heavy)
@@ -418,7 +430,7 @@ def test_fallback_keeps_cta_and_fits_limit_even_with_many_facts(db, niche):
     org = {**heavy, "name": "Институт психологии Life Practic"}
     org_msg = fallback_first_message(org)
     assert org_msg.startswith("Добрый день!")
-    assert org_msg.endswith("Скажите, можем обсудить это сейчас тут, в переписке?")
+    assert org_msg.endswith("Скажите, можем обсудить это прямо здесь, в переписке?")
     assert MIN_FIRST <= len(org_msg) <= MAX_FIRST
 
 
