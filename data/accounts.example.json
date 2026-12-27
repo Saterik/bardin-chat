@@ -1,10 +1,10 @@
 {
-  "_comment": "Скопируйте в data/accounts.json и заполните своими данными. Файл в .gitignore. api_id/api_hash — с my.telegram.org. proxy необязателен (socks5/http).",
+  "_comment": "Публичные ключи официального Telegram Desktop уже подставлены (api_id 2040). Достаточно указать телефон; проще всего добавить аккаунт прямо в окне Telegram в приложении. Файл в .gitignore. proxy необязателен: по умолчанию прямое подключение ПК/VPN.",
   "accounts": [
     {
       "name": "main",
-      "api_id": 123456,
-      "api_hash": "ваш_api_hash_с_my_telegram_org",
+      "api_id": 2040,
+      "api_hash": "b18441a1ff607e10a989891a5462e627",
       "phone": "+79990000000",
       "warmed": false,
       "daily_limit": 40,
@@ -12,8 +12,8 @@
     },
     {
       "name": "warm_2",
-      "api_id": 123456,
-      "api_hash": "ваш_api_hash_с_my_telegram_org",
+      "api_id": 2040,
+      "api_hash": "b18441a1ff607e10a989891a5462e627",
       "phone": "+79990000001",
       "warmed": true,
       "daily_limit": 100,

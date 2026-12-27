@@ -496,9 +496,47 @@ class WorkerManager:
                     )
                     hb.beat(force=True)
                 try:
-                    ctx.complete_subtask("Подготовь сообщения для следующих лидов или переходи к отправке готовых.")
+                    ctx.complete_subtask("Подготовь сообщение для следующего лида и сразу отправь его; не создавай дублей.")
                 except Exception as exc:  # noqa: BLE001
                     self.db.log(session_id, None, "checkpoint_error", f"Ошибка чекпоинта: {str(exc)[:200]}", level="warn")
+
+                # Prepare → send immediately: once a message is ready and Telegram is
+                # connected, send it right away without waiting for a separate "send" run.
+                fresh = self.db.get_lead(next_prep)
+                if (
+                    connected
+                    and fresh is not None
+                    and fresh.get("status") == "message_ready"
+                    and fresh.get("contact_type") == "telegram"
+                ):
+                    ctx.update_state(last_action=f"Автоотправка первого касания (лид #{next_prep})")
+                    hb.beat(force=True)
+                    result = svc.outreach.send_first_touch(next_prep)
+                    status = result.get("status")
+                    if status == "sent":
+                        hb.stats["sent"] = hb.stats.get("sent", 0) + 1
+                        hb.stats["actions"] = hb.stats.get("actions", 0) + 1
+                        hb.beat(force=True)
+                    elif status in {"wait", "floodwait"}:
+                        wait_s = float(result.get("wait_seconds") or 2.0)
+                        hb.beat(force=True)
+                        if hb.sleep(min(max(wait_s, 1.0), 20.0)):
+                            break
+                    elif status in {"account_error", "error"}:
+                        hb.stats["errors"] = hb.stats.get("errors", 0) + 1
+                        hb.beat(force=True)
+                    elif status == "recipient_error":
+                        hb.stats["actions"] = hb.stats.get("actions", 0) + 1
+                        hb.beat(force=True)
+                    elif status == "dry_run":
+                        if not dry_run_logged:
+                            self.db.log(
+                                session_id, None, "dry_run",
+                                "DRY_RUN включён: реальная отправка в Telegram не выполняется.", level="warn",
+                            )
+                            dry_run_logged = True
+                        if hb.sleep(1.0):
+                            break
                 continue
 
             # 2) Send ready messages.

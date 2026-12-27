@@ -164,15 +164,23 @@ def test_validate_first_message_rules():
     assert validate_first_message("а" * (MAX_FIRST + 1), lead)[0] is False
     assert "заглушка" in validate_first_message("Добрый день, [Имя]! " + "а" * 700, lead)[1]
     assert "данных нет" in validate_first_message("Добрый день! данных нет " + "а" * 700, lead)[1]
-    bad_url = valid_first_message().replace("Если интересно", "Сайт https://fake-site.example/ Если интересно")
+    bad_url = valid_first_message().replace("Хотел бы поделиться", "Сайт https://fake-site.example/ Хотел бы поделиться")
     ok, reason = validate_first_message(bad_url, lead)
     assert not ok and "ссылка не из карточки" in reason
     bad_price = valid_first_message().replace("20 900 ₽", "99 999 ₽")
     ok, reason = validate_first_message(bad_price, lead)
     assert not ok and "цена не подтверждена" in reason
     # A link that exists in the card is allowed.
-    good_url = valid_first_message().replace("Если интересно", "Подробнее: https://barton.ru Если интересно")
+    good_url = valid_first_message().replace("Хотел бы поделиться", "Подробнее: https://barton.ru Хотел бы поделиться")
     assert validate_first_message(good_url, lead)[0] is True
+    # Formatting: one merged wall of text must be rejected.
+    merged = " ".join(valid_first_message().split("\n"))
+    ok, reason = validate_first_message(merged, lead)
+    assert not ok and "абзац" in reason
+    # A greeting glued to the first paragraph is rejected too.
+    glued = valid_first_message().replace("\n\n", " ", 1)
+    ok, reason = validate_first_message(glued, lead)
+    assert not ok and "приветствие" in reason
 
 
 def test_validate_rejects_ty_and_foreign_words():
@@ -182,16 +190,16 @@ def test_validate_rejects_ty_and_foreign_words():
         "raw": {"evidence": {"website": {"url": "https://barton.ru", "text": "Клуб 20 900 ₽ в год"}}},
         "socials": [], "sources": [],
     }
-    ty_text = valid_first_message().replace("вы ведёте", "ты ведёшь").replace("у вас", "у тебя")
+    ty_text = valid_first_message().replace("у вас уже есть", "у тебя уже есть")
     ok, reason = validate_first_message(ty_text, lead)
     assert not ok and "ты" in reason
     assert validate_first_message(ty_text, lead, allow_ty=True)[0] is True
 
-    latin_text = valid_first_message().replace("Если интересно", "В hypotheses вижу growth points. Если интересно")
+    latin_text = valid_first_message().replace("Скажите, можем", "В hypotheses вижу growth points. Скажите, можем")
     ok, reason = validate_first_message(latin_text, lead)
     assert not ok and "английские" in reason
     # Latin words that are brand names / come from the card are allowed.
-    brand_text = valid_first_message().replace("Если интересно", "Канал в Telegram и YouTube. Если интересно")
+    brand_text = valid_first_message().replace("Скажите, можем", "Канал в Telegram и YouTube. Скажите, можем")
     assert validate_first_message(brand_text, lead)[0] is True
 
 
@@ -218,8 +226,9 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     lead = lead_with_analysis(db, niche)
     msg2 = fallback_first_message(lead)
     assert MIN_FIRST <= len(msg2) <= MAX_FIRST
-    assert "Марк Бартон" in msg2
+    assert msg2.startswith("Марк, добрый день!")
     assert "20 900" in msg2  # price comes from the verified card
+    assert "Скажите, можем обсудить это сейчас тут, в переписке?" in msg2
     ok, reason = validate_first_message(msg2, lead)
     assert ok, reason
 
@@ -353,6 +362,70 @@ def test_generate_followup_message(db, settings, niche):
     ok, reason = validate_followup_message(text_bad, db.get_lead(lead2["id"]))
     assert ok, reason
     assert len(llm_bad.calls) == 2
+
+
+def test_fallback_keeps_cta_and_fits_limit_even_with_many_facts(db, niche):
+    heavy = lead_with_analysis(db, niche)
+    heavy["products"] = [
+        {"name": "Очень длинное название продукта номер один с подробностями", "price": "20 900 ₽ в год"},
+        {"name": "Очень длинное название продукта номер два с подробностями", "price": "150 000 ₽"},
+        {"name": "Очень длинное название продукта номер три с подробностями", "price": "90 000 ₽"},
+    ]
+    heavy["analysis"] = {
+        **ANALYSIS_JSON,
+        "facts": [
+            {"claim": "Очень длинный подтверждённый факт номер один про канал и аудиторию " * 2, "source": "t.me"},
+            {"claim": "Очень длинный подтверждённый факт номер два про продукты и продажи " * 2, "source": "сайт"},
+        ],
+        "growth_points": ["Очень длинная гипотеза о точке роста, которую можно развивать и масштабировать " * 2],
+    }
+    msg = fallback_first_message(heavy)
+    assert MIN_FIRST <= len(msg) <= MAX_FIRST, len(msg)
+    assert msg.endswith("Скажите, можем обсудить это сейчас тут, в переписке?")
+    assert msg.startswith("Марк, добрый день!")
+    assert len([p for p in msg.split("\n\n") if p.strip()]) >= 4
+    ok, reason = validate_first_message(msg, heavy)
+    assert ok, reason
+    # Organisation gets a neutral greeting.
+    org = {**heavy, "name": "Институт психологии Life Practic"}
+    org_msg = fallback_first_message(org)
+    assert org_msg.startswith("Добрый день!")
+    assert org_msg.endswith("Скажите, можем обсудить это сейчас тут, в переписке?")
+    assert MIN_FIRST <= len(org_msg) <= MAX_FIRST
+
+
+def test_greeting_first_name_handles_people_and_organisations():
+    from app.messaging import greeting_first_name
+
+    assert greeting_first_name({"name": "Психолог Марк Бартон"}) == "Марк"
+    assert greeting_first_name({"name": "Цифровой Психолог Изида"}) == "Изида"
+    assert greeting_first_name({"name": "Оксана Королева"}) == "Оксана"
+    assert greeting_first_name({"name": "Nurul Armalyna"}) == "Nurul"
+    assert greeting_first_name({"name": "arina insight"}) == "Arina"
+    assert greeting_first_name({"name": "Институт психологии Life Practic"}) == ""
+    assert greeting_first_name({"name": "Smart | Медиа про психологию"}) == ""
+    assert greeting_first_name({"name": "Клуб психологии, Оксаны Васильевой"}) == ""
+    assert greeting_first_name({"name": "Психолог в законе"}) == ""
+    assert greeting_first_name({"name": ""}) == ""
+
+
+def test_style_examples_are_loaded_for_copywriter(settings, db, niche, tmp_path):
+    import shutil
+
+    from app.context import ContextManager
+    from tests.conftest import ROOT
+
+    prompts = tmp_path / "prompts_style"
+    shutil.copytree(ROOT / "app" / "prompts", prompts)
+    session = make_session(db, niche["id"])
+    ctx = ContextManager(db, settings, session["id"], "outreach", FakeLLM([]), prompts_dir=prompts)
+    instructions = ctx.load_instructions()
+    assert "Примеры реальных первых сообщений владельца" in instructions
+    assert "Скажите, можем обсудить это сейчас тут, в переписке?" in instructions
+    assert "Имя, добрый день!" in instructions
+    assert "НЕ копируй дословно" in instructions
+    brief = json.loads(build_brief(lead_with_analysis(db, niche)))
+    assert brief["greeting_name"] == "Марк"
 
 
 def test_build_brief_separates_facts_and_hypotheses(db, niche):

@@ -533,10 +533,17 @@ def test_api_add_telegram_account_locally_and_simplified_login(api_env):
         main_cfg = rt.runtime.account_config("main")
         assert main_cfg.api_id == 222 and main_cfg.phone == "+79990001122" and main_cfg.api_hash == "new-hash-main"
 
+        # Public Telegram Desktop keys are used by default when api_id/api_hash are omitted.
+        r_def = client.post("/api/telegram/accounts", json={"name": "defaults", "phone": "+79995556677"})
+        assert r_def.status_code == 201, r_def.text
+        cfg_def = rt.runtime.account_config("defaults")
+        assert cfg_def.api_id == 2040 and cfg_def.api_hash == "b18441a1ff607e10a989891a5462e627"
+        assert cfg_def.proxy is None
+
         # Validation errors.
         assert client.post("/api/telegram/accounts", json={"phone": "123", "api_id": 1, "api_hash": "h"}).status_code == 400
-        assert client.post("/api/telegram/accounts", json={"phone": "+79990000000", "api_id": 0, "api_hash": "h"}).status_code == 400
-        assert client.post("/api/telegram/accounts", json={"phone": "+79990000000", "api_id": 1, "api_hash": ""}).status_code == 400
+        assert client.post("/api/telegram/accounts", json={"phone": "+79990000000", "api_id": -5, "api_hash": "h"}).status_code == 400
+        assert client.post("/api/telegram/accounts", json={"phone": "", "api_id": 1, "api_hash": "h"}).status_code == 400
 
 
 def test_api_telegram_endpoints(api_env):

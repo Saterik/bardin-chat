@@ -17,6 +17,12 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+# Public credentials of the official open-source Telegram Desktop client
+# (https://github.com/telegramdesktop/tdesktop). Used as defaults so the user
+# only needs to enter a phone number to log in; can be overridden in accounts.json.
+DEFAULT_TG_API_ID = 2040
+DEFAULT_TG_API_HASH = "b18441a1ff607e10a989891a5462e627"
+
 
 def _bool(value: str | None, default: bool = False) -> bool:
     if value is None or value == "":
@@ -200,10 +206,10 @@ def _load_accounts(settings: Settings) -> list[AccountConfig]:
             accounts = []
 
     if not accounts:
-        api_id = _int(os.getenv("TG_API_ID"), 0)
-        api_hash = (os.getenv("TG_API_HASH") or "").strip()
+        api_id = _int(os.getenv("TG_API_ID"), DEFAULT_TG_API_ID)
+        api_hash = (os.getenv("TG_API_HASH") or "").strip() or DEFAULT_TG_API_HASH
         phone = (os.getenv("TG_PHONE") or "").strip()
-        if api_id and api_hash and phone:
+        if phone:
             accounts.append(
                 AccountConfig(
                     name=os.getenv("TG_ACCOUNT_NAME", "main"),
@@ -234,8 +240,8 @@ def save_local_account(
     settings: Settings,
     *,
     name: str | None,
-    api_id: int,
-    api_hash: str,
+    api_id: int | None = None,
+    api_hash: str | None = None,
     phone: str,
     warmed: bool = False,
     daily_limit: int | None = None,
@@ -255,13 +261,11 @@ def save_local_account(
         # If the sanitized name is empty or was only punctuation, fall back to a default.
         safe_name = safe_name or "main"
 
-    api_id = int(api_id)
-    api_hash = (api_hash or "").strip()
-    phone = (phone or "").strip()
-    if api_id <= 0:
+    if api_id is not None and int(api_id) < 0:
         raise ValueError("api_id должен быть положительным числом")
-    if not api_hash:
-        raise ValueError("Укажите api_hash с my.telegram.org")
+    api_id = int(api_id) if api_id else DEFAULT_TG_API_ID
+    api_hash = (api_hash or "").strip() or DEFAULT_TG_API_HASH
+    phone = (phone or "").strip()
     if not phone or len(re.sub(r"\D", "", phone)) < 7:
         raise ValueError("Укажите телефон в формате +79990000000")
 

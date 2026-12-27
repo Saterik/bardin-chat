@@ -74,8 +74,8 @@ class ModelSelectRequest(BaseModel):
 class TelegramAccountCreate(BaseModel):
     name: str | None = None
     phone: str
-    api_id: int
-    api_hash: str
+    api_id: int | None = None
+    api_hash: str | None = None
 
 
 class LoginStartRequest(BaseModel):

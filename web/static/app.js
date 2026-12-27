@@ -713,18 +713,18 @@
     return `
       <form id="tg-add-form" class="form" style="padding:0;gap:10px" autocomplete="off">
         <div class="tg-note">
-          Введите данные один раз — они сохранятся локально в <code>data/accounts.json</code> (файл не попадает в Git и не отдаётся API).
-          <code>api_id</code> и <code>api_hash</code> берутся на <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools.
+          Введите номер телефона — остальное уже подставлено. Данные сохранятся локально в <code>data/accounts.json</code>
+          (файл не попадает в Git и не отдаётся API).
           <br>Прокси не нужен: используется прямое подключение вашего ПК (если на ПК включён VPN, трафик идёт через него).
         </div>
         <label>Телефон
           <input id="tg-add-phone" type="tel" placeholder="+79990000000" required>
         </label>
-        <label>api_id
-          <input id="tg-add-api-id" type="number" inputmode="numeric" placeholder="123456" required>
+        <label>api_id <span class="hint">публичный ключ Telegram Desktop уже подставлен</span>
+          <input id="tg-add-api-id" type="number" inputmode="numeric" value="2040" placeholder="2040">
         </label>
-        <label>api_hash
-          <input id="tg-add-api-hash" type="text" placeholder="api_hash с my.telegram.org" required autocomplete="off">
+        <label>api_hash <span class="hint">публичный ключ Telegram Desktop уже подставлен</span>
+          <input id="tg-add-api-hash" type="text" value="b18441a1ff607e10a989891a5462e627" placeholder="api_hash" autocomplete="off">
         </label>
         <label>Имя аккаунта <span class="hint">необязательно; по умолчанию main</span>
           <input id="tg-add-name" type="text" placeholder="main" maxlength="32">
@@ -819,10 +819,14 @@
     const name = ($('#tg-add-name')?.value || '').trim();
     const phone = ($('#tg-add-phone')?.value || '').trim();
     const apiIdRaw = ($('#tg-add-api-id')?.value || '').trim();
-    const apiId = Number(apiIdRaw);
+    const apiId = apiIdRaw ? Number(apiIdRaw) : null;
     const apiHash = ($('#tg-add-api-hash')?.value || '').trim();
-    if (!phone || !apiIdRaw || !Number.isFinite(apiId) || apiId <= 0 || !apiHash) {
-      toast('Заполните телефон, api_id и api_hash', 'error');
+    if (!phone) {
+      toast('Укажите номер телефона', 'error');
+      return;
+    }
+    if (apiIdRaw && (!Number.isFinite(apiId) || apiId <= 0)) {
+      toast('api_id должен быть положительным числом', 'error');
       return;
     }
     const btn = ev.target.querySelector('button[type="submit"]');
@@ -830,7 +834,7 @@
     try {
       const res = await api('/api/telegram/accounts', {
         method: 'POST',
-        body: { name: name || null, phone, api_id: apiId, api_hash: apiHash },
+        body: { name: name || null, phone, api_id: apiId, api_hash: apiHash || null },
       });
       S.showAddAccount = false;
       toast(`Аккаунт «${res.name}» сохранён. Отправляю код в Telegram…`, 'ok');

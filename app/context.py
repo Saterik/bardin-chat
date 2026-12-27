@@ -21,10 +21,10 @@ from .models import STATUS_LABELS
 
 ROLE_PROMPT_FILES: dict[str, list[str]] = {
     "searcher": ["analyst.md"],
-    "outreach": ["copywriter.md", "style.md"],
+    "outreach": ["copywriter.md", "style.md", "examples.md"],
     "listener": ["followup.md", "style.md"],
     "analyst": ["analyst.md"],
-    "copywriter": ["copywriter.md", "style.md"],
+    "copywriter": ["copywriter.md", "style.md", "examples.md"],
 }
 
 
