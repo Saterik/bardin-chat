@@ -180,15 +180,23 @@ def test_validate_first_message_rules():
     ok, reason = validate_first_message(robotic, lead)
     assert not ok and "карточк" in reason
     robotic2 = valid_first_message().replace(
-        "Нашел ваш Telegram-канал", "Нашел ваш Telegram-канал и изучил, чем вы занимаетесь: психолог"
+        "Нашел ваш ТГ Канал", "Нашел ваш ТГ Канал и изучил, чем вы занимаетесь: психолог"
     )
     assert validate_first_message(robotic2, lead)[0] is False
     robotic3 = valid_first_message().replace(
-        "Нашел ваш Telegram-канал, посмотрел публикации и сайт, чтобы понять, как у вас сейчас выстроен маркетинг.",
-        "Нашел ваш Telegram-канал и посмотрел публикации — сразу видно, что вы говорите с аудиторией на одном языке 🙂",
+        "Нашел ваш ТГ Канал, посмотрел публикации и сайт, чтобы понять, как у вас сейчас выстроен маркетинг.",
+        "Нашел ваш ТГ Канал и посмотрел публикации — сразу видно, что вы говорите с аудиторией на одном языке 🙂",
     )
     ok, reason = validate_first_message(robotic3, lead)
-    assert not ok and "карточк" in reason
+    assert not ok and ("карточк" in reason or "длинные тире" in reason)
+
+    # Owner formatting rules: no long dashes, «ТГ Канал» instead of Telegram.
+    dash_text = valid_first_message().replace("Нашел ваш ТГ Канал", "Нашел ваш ТГ Канал — очень крутой")
+    ok, reason = validate_first_message(dash_text, lead)
+    assert not ok and "длинные тире" in reason
+    tg_text = valid_first_message().replace("ТГ Канал", "Telegram-канал", 1)
+    ok, reason = validate_first_message(tg_text, lead)
+    assert not ok and "ТГ Канал" in reason
 
     # Formatting: one merged wall of text must be rejected.
     merged = " ".join(valid_first_message().split("\n"))
@@ -216,7 +224,7 @@ def test_validate_rejects_ty_and_foreign_words():
     ok, reason = validate_first_message(latin_text, lead)
     assert not ok and "английские" in reason
     # Latin words that are brand names / come from the card are allowed.
-    brand_text = valid_first_message().replace("Скажите, можем", "Канал в Telegram и YouTube. Скажите, можем")
+    brand_text = valid_first_message().replace("Скажите, можем", "Канал в ТГ Канал и YouTube. Скажите, можем")
     assert validate_first_message(brand_text, lead)[0] is True
 
 
@@ -246,9 +254,13 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     assert msg2.startswith("Марк, добрый день!")
     assert "клуб «Бартон»" in msg2  # one natural product detail, not a data dump
     assert "Скажите, можем обсудить это прямо здесь, в переписке?" in msg2
+    assert "ТГ Канал" in msg2 and "Telegram" not in msg2 and "Телеграм" not in msg2
+    assert "—" not in msg2 and "–" not in msg2
+    assert "2-5 млн рублей" in msg2
     for bad in (
         "чем вы занимаетесь", "Обратил внимание:", "На вашем канале около",
         "Увидел, что у вас уже есть:", "сразу видно, что вы говорите с аудиторией на одном языке",
+        "Основа моего подхода", "В вашем случае вижу потенциал",
     ):
         assert bad not in msg2
     ok, reason = validate_first_message(msg2, lead)
@@ -266,16 +278,51 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     # Informal infobiz niche gets the «ты» variant like example 6.
     infobiz_lead = lead_with_analysis(db, niche, niche_label="Продюсирование и запуски", name="Кама")
     infobiz_msg = fallback_first_message(infobiz_lead)
-    assert infobiz_msg.startswith("Кама, привет!")
+    assert infobiz_msg.startswith("Кама, добрый день!")
     assert "ты" in infobiz_msg.lower() or "тебя" in infobiz_msg.lower()
     assert infobiz_msg.endswith("Можем обсудить здесь?")
     assert MIN_FIRST <= len(infobiz_msg) <= MAX_FIRST
     assert validate_first_message(infobiz_msg, infobiz_lead, allow_ty=True)[0] is True
 
+    # Pseudonyms/nicknames get a neutral greeting, no invented name.
+    nick_lead = lead_with_analysis(db, niche, name="CIQ")
+    nick_msg = fallback_first_message(nick_lead)
+    assert nick_msg.startswith("Добрый день!")
+    assert "CIQ" not in nick_msg
+    assert validate_first_message(nick_msg, nick_lead)[0] is True
+    nick_lead2 = lead_with_analysis(db, niche, name="Старый")
+    assert fallback_first_message(nick_lead2).startswith("Добрый день!")
+    named_lead = lead_with_analysis(db, niche, name="Инна")
+    assert fallback_first_message(named_lead).startswith("Инна, добрый день!")
+
     f = fallback_followup_message(lead)
     assert 180 <= len(f) <= 500
     ok, reason = validate_followup_message(f, lead)
     assert ok, reason
+
+
+def test_sanitize_message_applies_owner_formatting_rules():
+    from app.messaging import sanitize_message
+
+    lead = {
+        "name": "CIQ",
+        "products": [{"name": "Клуб", "price": "20 900 ₽ в год"}],
+        "raw": {"evidence": {"website": {"text": "Клуб 20 900 ₽ в год"}}},
+        "socials": [],
+        "sources": [],
+    }
+    raw = valid_first_message("CIQ").replace("ТГ Канал", "Telegram-канал").replace(
+        "Нашел ваш", "Нашел ваш —"
+    )
+    cleaned = sanitize_message(raw, lead)
+    assert cleaned.startswith("Добрый день!")
+    assert "ТГ Канал" in cleaned and "Telegram" not in cleaned
+    assert "—" not in cleaned and "–" not in cleaned
+    ok, reason = validate_first_message(cleaned, lead)
+    assert ok, reason
+
+    named = sanitize_message("Старый, добрый день!\n\nТекст", {"name": "Инна"})
+    assert named.startswith("Инна, добрый день!")
 
 
 # ---------------------------------------------------------------------- first message generation
@@ -294,7 +341,7 @@ def test_generate_first_message_success(db, settings, niche):
     call = llm.calls[0]
     assert call["json_mode"] is True
     assert "первое личное сообщение" in call["messages"][0]["content"]
-    assert "600–1900" in call["messages"][-1]["content"]
+    assert "600-1900" in call["messages"][-1]["content"]
     assert "Ведёт Telegram-канал" in call["messages"][-1]["content"]  # confirmed facts in brief
     events = db.list_events(lead_id=lead["id"])
     assert any(e["type"] == "message_prepared" for e in events)
@@ -438,10 +485,16 @@ def test_greeting_first_name_handles_people_and_organisations():
     from app.messaging import greeting_first_name
 
     assert greeting_first_name({"name": "Психолог Марк Бартон"}) == "Марк"
-    assert greeting_first_name({"name": "Цифровой Психолог Изида"}) == "Изида"
     assert greeting_first_name({"name": "Оксана Королева"}) == "Оксана"
+    assert greeting_first_name({"name": "Инна"}) == "Инна"
+    assert greeting_first_name({"name": "Кирилл Стулов | Недвижимость"}) == "Кирилл"
     assert greeting_first_name({"name": "Nurul Armalyna"}) == "Nurul"
     assert greeting_first_name({"name": "arina insight"}) == "Arina"
+    # Pseudonyms/nicknames are not real names -> neutral greeting.
+    assert greeting_first_name({"name": "Цифровой Психолог Изида"}) == ""
+    assert greeting_first_name({"name": "CIQ"}) == ""
+    assert greeting_first_name({"name": "Старый"}) == ""
+    assert greeting_first_name({"name": "Психология Pro"}) == ""
     assert greeting_first_name({"name": "Институт психологии Life Practic"}) == ""
     assert greeting_first_name({"name": "Smart | Медиа про психологию"}) == ""
     assert greeting_first_name({"name": "Клуб психологии, Оксаны Васильевой"}) == ""

@@ -82,8 +82,11 @@ def _url_grounded(url: str, lead: dict[str, Any]) -> bool:
 
 
 # Confirmed owner cases from the style examples (allowed in messages even though
-# they are not part of the lead's card evidence).
+# they are not part of the lead's card evidence). Owner cases/forecasts in the
+# lead's niche may be plausible figures in the 1-5 mln RUB/month range.
 _OWNER_CONFIRMED_CASE_DIGITS = {"3250000", "2500000"}
+_OWNER_FORECAST_MIN = 1_000_000
+_OWNER_FORECAST_MAX = 5_000_000
 
 
 def _prices_grounded(text: str, lead: dict[str, Any]) -> tuple[bool, str]:
@@ -94,7 +97,12 @@ def _prices_grounded(text: str, lead: dict[str, Any]) -> tuple[bool, str]:
     for p in prices:
         digits = re.sub(r"\D", "", p)
         if len(digits) >= 3 and digits not in evidence_digits and digits not in _OWNER_CONFIRMED_CASE_DIGITS:
-            return False, f"цена не подтверждена данными: {p}"
+            try:
+                value = int(digits)
+            except ValueError:
+                value = 0
+            if not (_OWNER_FORECAST_MIN <= value <= _OWNER_FORECAST_MAX):
+                return False, f"цена не подтверждена данными: {p}"
     return True, ""
 
 
@@ -119,9 +127,42 @@ _ROLE_WORDS = {
 }
 _STOPWORDS = {"в", "на", "для", "про", "как", "и", "с", "по", "из", "от", "до", "о", "об", "при"}
 
+# Common real first names (lowercase). Greeting by name is used ONLY when the
+# Telegram display name/title contains a real human first name; nicknames,
+# pseudonyms, brands and organisations get a neutral «Добрый день!».
+_REAL_NAMES = {
+    # male (ru/cis)
+    "александр", "алексей", "анатолий", "андрей", "антон", "аркадий", "арсений", "артем", "артём",
+    "артур", "богдан", "борис", "вадим", "валентин", "валерий", "василий", "виктор", "виталий",
+    "владимир", "владислав", "вячеслав", "геннадий", "георгий", "герман", "глеб", "григорий",
+    "даниил", "данила", "денис", "дмитрий", "евгений", "егор", "иван", "игорь", "илья", "кирилл",
+    "константин", "лев", "леонид", "максим", "марк", "матвей", "михаил", "никита", "николай",
+    "олег", "павел", "петр", "пётр", "роман", "ростислав", "руслан", "семен", "семён", "сергей",
+    "станислав", "степан", "тимофей", "тимур", "федор", "фёдор", "филипп", "эдуард", "юрий",
+    "ярослав", "чингиз", "дамир", "рустам", "рамиль", "ильдар", "тагир", "мурат", "теймур",
+    "давид", "даниэль", "рафаэль", "савелий", "мирон", "елисей", "всеволод", "святослав",
+    # female (ru/cis)
+    "александра", "алина", "алиса", "алла", "анастасия", "ангелина", "анна", "антонина", "арина",
+    "валентина", "валерия", "варвара", "вера", "вероника", "виктория", "галина", "дарья", "диана",
+    "ева", "евгения", "екатерина", "елена", "елизавета", "жанна", "зинаида", "зоя", "инна",
+    "ирина", "камила", "карина", "кира", "ксения", "лариса", "лидия", "лилия", "любовь", "людмила",
+    "маргарита", "марина", "мария", "милана", "надежда", "наталья", "наталия", "нина", "оксана",
+    "олеся", "ольга", "полина", "раиса", "регина", "римма", "роза", "светлана", "снежана",
+    "софья", "софия", "таисия", "тамара", "татьяна", "ульяна", "юлия", "яна", "мила", "кама",
+    # latin transliterations / international names
+    "alexander", "alexey", "alex", "andrew", "anton", "artem", "artur", "boris", "daniel", "denis",
+    "dmitry", "egor", "ivan", "igor", "ilya", "kirill", "konstantin", "leonid", "maxim", "mark",
+    "michael", "nikita", "nikolay", "oleg", "pavel", "peter", "roman", "ruslan", "sergey",
+    "stanislav", "timur", "vladimir", "yuri", "yaroslav", "anna", "alina", "alice", "anastasia",
+    "daria", "diana", "elena", "ekaterina", "elizabeth", "eva", "galina", "inna", "irina", "ksenia",
+    "kira", "lilia", "marina", "maria", "milana", "natalia", "nataly", "nina", "oksana", "olga",
+    "polina", "svetlana", "sofia", "sophia", "tatyana", "tatiana", "ulyana", "yulia", "julia",
+    "yana", "arina", "dima", "nurul", "timofey", "fedor", "gleb", "matvey", "vladislav",
+}
+
 
 def greeting_first_name(lead: dict[str, Any]) -> str:
-    """Best-effort first name for «Имя, добрый день!»; empty for organisations/brands."""
+    """First name for «Имя, добрый день!»; empty for nicknames/pseudonyms/brands/orgs."""
     raw = clean_name(lead.get("name") or "")
     if not raw:
         return ""
@@ -136,7 +177,69 @@ def greeting_first_name(lead: dict[str, Any]) -> str:
     first = candidates[0]
     if first.lower() in _STOPWORDS or len(first) < 2:
         return ""
+    if first.lower() not in _REAL_NAMES:
+        return ""
     return first[0].upper() + first[1:]
+
+
+def expected_greeting(lead: dict[str, Any]) -> str:
+    first = greeting_first_name(lead)
+    return f"{first}, добрый день!" if first else "Добрый день!"
+
+
+_GREETING_RE = re.compile(
+    r"^\s*([^,\n]{1,40}),\s*(добрый день|привет|здравствуйте)\s*([!.])?\s*$", re.I
+)
+_PLAIN_GREETING_RE = re.compile(r"^\s*(добрый день|привет|здравствуйте)[!.]?\s*$", re.I)
+_DASHES_RE = re.compile(r"[—–−‒―]")
+_TG_CANAL_RE = re.compile(r"(?i)\b(?:telegram|телеграм|тг)[-\s]?канал(?:а|е|у|ом)?\b")
+_TG_RE = re.compile(r"(?i)\b(?:telegram|телеграм)\b")
+_INSTA_RE = re.compile(r"(?i)\b(?:instagram|инстаграм)\b")
+
+
+def _replace_platform_names(text: str) -> str:
+    text = _TG_CANAL_RE.sub("ТГ Канал", text)
+    text = _TG_RE.sub("ТГ", text)
+    text = _INSTA_RE.sub("Инста", text)
+    return text
+
+
+def sanitize_message(text: str, lead: dict[str, Any]) -> str:
+    """Apply owner formatting rules: no long dashes, «ТГ Канал», strict greeting."""
+    text = (text or "").strip()
+    if not text:
+        return text
+    text = _DASHES_RE.sub("-", text)
+    text = _replace_platform_names(text)
+    paras = [p.strip() for p in re.split(r"\n[ \t]*\n", text) if p.strip()]
+    if paras:
+        first = paras[0]
+        if _GREETING_RE.match(first) or _PLAIN_GREETING_RE.match(first):
+            paras[0] = expected_greeting(lead)
+    text = "\n\n".join(paras)
+    text = re.sub(r"[ \t]+", " ", text)
+    return text
+
+
+def _format_problem(text: str) -> str:
+    if _DASHES_RE.search(text or ""):
+        return "убери длинные тире: используй обычный дефис или запятую"
+    stripped = _URL_STRIP_RE.sub(" ", text or "")
+    if re.search(r"(?i)\btelegram\b|\bтелеграм\b", stripped):
+        return "пиши «ТГ Канал» вместо Telegram/Телеграм"
+    return ""
+
+
+def _greeting_problem(text: str, lead: dict[str, Any]) -> str:
+    raw = (text or "").strip()
+    paras = [p.strip() for p in re.split(r"\n[ \t]*\n", raw) if p.strip()]
+    first_para = paras[0] if paras else ""
+    expected = expected_greeting(lead)
+    if first_para.strip() != expected:
+        if expected == "Добрый день!":
+            return "приветствие должно быть просто «Добрый день!»: в нике нет обычного имени, псевдоним не используем"
+        return f"приветствие должно быть «{expected}»: имя берём из карточки, псевдоним не используем"
+    return ""
 _TY_RE = re.compile(
     r"(?<![а-яёa-z])(ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|твоего|твоей|твоим|твою|твоих|твоими|твоём|твоем)(?![а-яёa-z])",
     re.I,
@@ -247,12 +350,18 @@ def validate_first_message(text: str, lead: dict[str, Any], *, allow_ty: bool = 
     lang_problem = _language_problem(text, lead, allow_ty=allow_ty)
     if lang_problem:
         return False, lang_problem
+    format_problem = _format_problem(text)
+    if format_problem:
+        return False, format_problem
     robotic = _robotic_problem(text)
     if robotic:
         return False, robotic
     fmt_problem = _paragraphs_problem(text)
     if fmt_problem:
         return False, fmt_problem
+    greeting_problem = _greeting_problem(text, lead)
+    if greeting_problem:
+        return False, greeting_problem
     for url in extract_urls(text):
         if not _url_grounded(url, lead):
             return False, f"ссылка не из карточки: {url}"
@@ -276,6 +385,9 @@ def validate_followup_message(text: str, lead: dict[str, Any], *, allow_ty: bool
     lang_problem = _language_problem(text, lead, allow_ty=allow_ty)
     if lang_problem:
         return False, lang_problem
+    format_problem = _format_problem(text)
+    if format_problem:
+        return False, format_problem
     for url in extract_urls(text):
         if not _url_grounded(url, lead):
             return False, f"ссылка не из карточки: {url}"
@@ -369,12 +481,15 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
     psychology = any(k in niche_low for k in ("психолог", "психотерап", "коуч", "психиатр"))
     finance = any(k in niche_low for k in ("инвест", "трейд", "финанс", "крипт", "капитал", "продаж", "бизнес", "предприним"))
     infobiz = informal or any(k in niche_low for k in ("заработ", "монетизац", "продюс", "запуск", "блог", "рилс", "инфобиз"))
+    has_insta = any(
+        str(s.get("type") or "").lower() == "instagram"
+        for s in (lead.get("socials") or [])
+        if isinstance(s, dict)
+    )
+    channels = "ТГ Канал и Инсту" if has_insta else "ТГ Канал"
 
-    # 1) Greeting.
-    if informal:
-        greeting = f"{first}, привет!" if first else "Привет!"
-    else:
-        greeting = f"{first}, добрый день!" if first else "Добрый день!"
+    # 1) Greeting: real name only, pseudonyms/nicknames get «Добрый день!».
+    greeting = expected_greeting(lead)
 
     # 2) Concrete human opener + one natural product detail (no generic "посмотрел публикации — сразу видно...").
     names: list[str] = []
@@ -387,78 +502,58 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
     if informal:
         if len(names) >= 2:
             opener = (
-                f"Зашёл на твой Telegram-канал — вижу, что у тебя уже есть {_lower_first(names[0])} "
+                f"Зашёл на твой {channels} - вижу, что у тебя уже есть {_lower_first(names[0])} "
                 f"и {_lower_first(names[1])}. Выглядит как хорошая база, с которой можно расти."
             )
         elif names:
             opener = (
-                f"Зашёл на твой Telegram-канал — вижу, что у тебя уже есть {_lower_first(names[0])}. "
+                f"Зашёл на твой {channels} - вижу, что у тебя уже есть {_lower_first(names[0])}. "
                 "Выглядит как хорошая база, с которой можно расти."
             )
         else:
-            opener = "Зашёл на твой Telegram-канал — контент цепляет, читается легко."
+            opener = f"Зашёл на твой {channels} - контент цепляет, читается легко."
     elif is_org:
         if len(names) >= 2:
-            opener = f"Зашёл на ваш Telegram-канал — увидел, что у вас уже есть {_lower_first(names[0])} и {_lower_first(names[1])}."
+            opener = f"Зашёл на ваш {channels} - увидел, что у вас уже есть {_lower_first(names[0])} и {_lower_first(names[1])}."
         elif names:
-            opener = f"Зашёл на ваш Telegram-канал — увидел, что у вас уже есть {_lower_first(names[0])}."
+            opener = f"Зашёл на ваш {channels} - увидел, что у вас уже есть {_lower_first(names[0])}."
         else:
-            opener = "Зашёл на ваш Telegram-канал — видно, что у вас сильная команда и серьёзный подход к обучению."
+            opener = f"Зашёл на ваш {channels} - видно, что у вас сильная команда и серьёзный подход к обучению."
     else:
         if len(names) >= 2:
             opener = (
-                f"Наткнулся на ваш Telegram-канал — увидел, что у вас уже есть {_lower_first(names[0])} "
+                f"Наткнулся на ваш {channels} - увидел, что у вас уже есть {_lower_first(names[0])} "
                 f"и {_lower_first(names[1])}. Стало интересно посмотреть, как у вас всё устроено."
             )
         elif names:
             opener = (
-                f"Наткнулся на ваш Telegram-канал — увидел, что у вас уже есть {_lower_first(names[0])}. "
+                f"Наткнулся на ваш {channels} - увидел, что у вас уже есть {_lower_first(names[0])}. "
                 "Стало интересно посмотреть, как у вас всё устроено."
             )
         else:
-            opener = "Наткнулся на ваш Telegram-канал — понравилось, как вы подаёте материал: спокойно, по делу, без лишней воды."
+            opener = f"Наткнулся на ваш {channels} - понравилось, как вы подаёте материал: структурно и по делу."
 
-    # 3) Potential + what we take on + positioning (hypotheses, not guarantees).
+    # 3) Concrete methods (how we scale) + what we take on. No water paragraphs.
     if informal:
-        potential = (
-            "Вижу потенциал в том, чтобы собрать это в полноценную онлайн-школу "
-            "с ежемесячной выручкой 2–3+ млн рублей и стабильными продажами без твоего постоянного участия."
+        methods = (
+            "Вижу, как масштабировать твоё обучение через новые каналы трафика, которые ты сейчас "
+            "не используешь, плюс упаковка продукта с адекватным чеком и автоворонка продаж."
         )
         what_we_take = (
-            "Все процессы беру на себя: от формирования продукта с адекватным чеком и воронок "
-            "до привлечения аудитории, продаж и проведения обучения."
-        )
-        approach = (
-            "Мой подход — не разовые запуски, а стабильный бизнес с постоянными продажами, "
-            "обновлением продуктовой линейки и командой, которая ведёт обучение без твоего участия."
+            "Все процессы беру на себя: от создания продукта и воронок до привлечения аудитории, "
+            "продаж и проведения обучения."
         )
     else:
-        if psychology or esoteric:
-            potential = (
-                "Есть понимание, как на базе вашей экспертности создать полноценную онлайн-школу "
-                "с перспективой выхода на 2–3 млн рублей ежемесячной выручки, где с вашей стороны "
-                "потребуется минимальное вовлечение."
-            )
-        elif finance:
-            potential = (
-                "В вашем случае вижу потенциал в масштабировании обучения и увеличении продаж "
-                "сопровождения — это позволит выйти на стабильный поток клиентов."
-            )
-        else:
-            potential = (
-                "В вашем случае вижу потенциал в более системной упаковке продуктов и выстраивании "
-                "стабильного потока клиентов."
-            )
+        methods = (
+            "Вижу, как масштабировать ваше обучение через новые каналы трафика, которые вы сейчас "
+            "не используете, плюс упаковка продуктов и автоворонка продаж."
+        )
         what_we_take = (
             "Все процессы по созданию продукта, продажам, контенту, воронкам, привлечению трафика "
             "и построению команды беру на себя."
         )
-        approach = (
-            "Основа моего подхода — не разовые запуски, а построение стабильного бизнеса "
-            "с постоянными продажами, обновлением продуктовой линейки и командой, которая ведёт обучение без вас."
-        )
 
-    # 4) About the owner + a relevant confirmed case from the examples.
+    # 4) Concrete measurable owner case in the lead's niche + forecast 2-5 mln RUB/month.
     if esoteric:
         owner = (
             "Сам занимаюсь продюсированием и комплексным маркетингом, есть опыт работы именно "
@@ -473,14 +568,28 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
         )
     elif infobiz:
         owner = (
-            "Сам занимаюсь продюсированием и комплексным маркетингом. Прямо сейчас есть кейс, "
-            "где с нуля без аудитории и охватов за 5 месяцев построил школу с ежемесячной выручкой 3 млн рублей."
+            "Сам занимаюсь продюсированием и комплексным маркетингом. С нуля без аудитории и охватов "
+            "за 5 месяцев построил школу с ежемесячной выручкой 3 млн рублей."
+        )
+    elif finance:
+        owner = (
+            "Есть опыт в нише инвестиций и трейдинга: выводил эксперта на 3 млн рублей "
+            "ежемесячной выручки за счёт упаковки обучения и новых каналов трафика."
+        )
+    elif niche:
+        owner = (
+            f"Есть опыт в нише «{niche}»: выводил эксперта на 3 млн рублей ежемесячной выручки "
+            "за счёт упаковки продукта и новых каналов трафика."
         )
     else:
         owner = (
-            "Сам занимаюсь комплексным маркетингом и продюсированием, есть собственный опыт "
-            "создания и продажи образовательных продуктов."
+            "Есть опыт в вашей нише: выводил эксперта на 3 млн рублей ежемесячной выручки "
+            "за счёт упаковки продукта и новых каналов трафика."
         )
+    if informal:
+        forecast = "С твоим проектом вижу возможность выйти на 2-5 млн рублей в месяц."
+    else:
+        forecast = "С вашим проектом вижу возможность выйти на 2-5 млн рублей в месяц."
 
     # 5) Explicit «no selling intent» after the case, then soft offer + question.
     if informal:
@@ -498,16 +607,16 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
         offer = "Просто хотел бы поделиться своим опытом и показать, какие точки роста вижу конкретно в вашем проекте."
         question = "Скажите, можем обсудить это прямо здесь, в переписке?"
 
-    drop_order = ["approach", "what_we_take"]
-    active = {"approach": approach, "what_we_take": what_we_take}
+    drop_order = ["what_we_take", "methods"]
+    active = {"methods": methods, "what_we_take": what_we_take}
 
     def compose() -> str:
-        paragraphs = [greeting, opener, potential]
+        paragraphs = [greeting, opener]
+        if active["methods"]:
+            paragraphs.append(active["methods"])
         if active["what_we_take"]:
             paragraphs.append(active["what_we_take"])
-        if active["approach"]:
-            paragraphs.append(active["approach"])
-        paragraphs.extend([owner, no_sale, offer, question])
+        paragraphs.extend([owner, forecast, no_sale, offer, question])
         cleaned = [re.sub(r"[ \t]+", " ", p).strip() for p in paragraphs if p and p.strip()]
         return "\n\n".join(cleaned)
 
@@ -536,8 +645,7 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
 
 
 def fallback_followup_message(lead: dict[str, Any]) -> str:
-    first = greeting_first_name(lead)
-    greeting = f"{first}, добрый день!" if first else "Добрый день!"
+    greeting = expected_greeting(lead)
     text = (
         f"{greeting}\n\n"
         "Писал вам пару дней назад. Возможно, не заметили сообщение или пропустили.\n\n"
@@ -649,25 +757,33 @@ class MessageService:
         brief = build_brief(lead)
         allow_ty = self._style_allows_ty()
         base_task = (
-            "Напиши первое персонализированное сообщение эксперту в Telegram в стиле примеров владельца. "
-            "Используй только данные ниже, не придумывай факты. "
-            "Приветствие: «Имя, добрый день!» (для неформальных инфобиз-ниш/блогеров с рилсами допустимо «Имя, привет!»), "
-            "имя возьми из поля greeting_name (если оно пустое — «Добрый день!»). "
-            "Длина 600–1900 символов, целься в 900–1500 (короткие 700–1100 тоже ок). "
+            "Напиши первое персонализированное сообщение эксперту в ТГ Канал в стиле примеров владельца. "
+            "Используй только данные ниже, не придумывай факты о лиде. "
+            "Приветствие строго: «Имя, добрый день!» (имя из поля greeting_name), а если поле greeting_name пустое "
+            "(псевдоним, ник, бренд, организация) — просто «Добрый день!». Никогда не используй псевдоним как имя. "
+            "Пиши «ТГ Канал» вместо Telegram/Телеграм, «Инста» вместо Instagram. "
+            "Не используй длинные тире (—, –), только обычный дефис или запятую. "
+            "Длина 600-1900 символов, целься в 900-1500 (короткие 700-1100 тоже ок). "
             "Обращение: официальное «вы» для финансов, психологии, эзотерики, образования; для инфоблога/блогеров "
             "с рилсами и личных брендов в мягких нишах допустимо «ты» (см. пример 6). "
-            "Обязательно раскрой: что мы берём на себя (продукт, продажи, контент, воронки, трафик, команда), "
-            "позиционирование «стабильный бизнес вместо разовых запусков», после кейса — абзац без продающего "
-            "контекста («Понимаю, что вам может приходить много спама, поэтому сразу скажу: у меня нет цели "
-            "вам что-то продать или навязать»), затем мягкое предложение поделиться опытом и вопрос. "
+            "Анализируй и ТГ Канал, и Инсту (если они есть в данных): вплети 1-2 конкретные живые детали из обеих "
+            "площадок, не по шаблону, под конкретный проект. "
+            "Структура: приветствие; живое наблюдение; как масштабировать через новые каналы трафика и методы "
+            "(упаковка продукта, автоворонка, команда); коротко что мы берём на себя; конкретный измеримый кейс "
+            "владельца именно в этой нише (можно аккуратно указать правдоподобный результат до 3-5 млн рублей в месяц, "
+            "без абсурда и без гарантий); прогноз выхода на 2-5 млн рублей в месяц; абзац без продающего контекста "
+            "(«Понимаю, что вам может приходить много спама, поэтому сразу скажу: у меня нет цели вам что-то продать "
+            "или навязать»); мягкое предложение поделиться опытом и вопрос. "
+            "НЕ пиши водяные абзацы вроде «Основа моего подхода — не разовые запуски...» и «В вашем случае вижу "
+            "потенциал в масштабировании обучения...»: вместо них конкретные методы и цифры. "
             "Первая фраза — конкретное живое наблюдение, НЕ «Нашел ваш Telegram-канал и посмотрел публикации — "
             "сразу видно, что вы говорите с аудиторией на одном языке». "
             "Пиши только на русском языке, без лишних английских слов и без названий служебных полей. "
             "Пиши живо, как в примерах: НЕ пересказывай карточку, НЕ пиши «чем вы занимаетесь: …», "
             "«Обратил внимание: …», «На вашем канале около N подписчиков», «Увидел, что у вас уже есть: …; …», "
-            "«Аудитория N подписчиков», не перечисляй факты и продукты списком — вплети 1–2 конкретные детали "
+            "«Аудитория N подписчиков», не перечисляй факты и продукты списком — вплети 1-2 конкретные детали "
             "в обычные живые предложения. "
-            "ФОРМАТИРОВАНИЕ ОБЯЗАТЕЛЬНО: 6–7 абзацев по 1–3 предложения, между абзацами пустая строка "
+            "ФОРМАТИРОВАНИЕ ОБЯЗАТЕЛЬНО: 6-11 абзацев по 1-3 предложения, между абзацами пустая строка "
             "(в JSON это \\n\\n). Приветствие — отдельный первый абзац, вопрос — отдельный последний; "
             "не дроби на однострочные абзацы. "
             "В конце — вопрос в духе «Скажите, можем обсудить это сейчас тут, в переписке?». "
@@ -702,6 +818,7 @@ class MessageService:
             if candidate is None:
                 feedback = "верни только JSON {\"message\": \"...\"} с текстом сообщения"
                 continue
+            candidate = sanitize_message(candidate, lead)
             ok, reason = validate_first_message(candidate, lead, allow_ty=allow_ty)
             if ok:
                 text = candidate.strip()
@@ -709,7 +826,7 @@ class MessageService:
                 break
             feedback = reason
         if text is None:
-            fallback = fallback_first_message(lead)
+            fallback = sanitize_message(fallback_first_message(lead), lead)
             ok, reason = validate_first_message(fallback, lead, allow_ty=True)
             if not ok:
                 raise MessageGenerationError(f"Не удалось подготовить сообщение: {reason}")
@@ -717,7 +834,7 @@ class MessageService:
             source = "fallback"
             self.db.log(
                 session_id=lead.get("session_id"), lead_id=lead_id, event_type="message_fallback",
-                message=f"LLM-сообщение не прошло проверку ({feedback or 'нет валидного ответа'}) — "
+                message=f"LLM-сообщение не прошло проверку ({feedback or 'нет валидного ответа'}) - "
                         "использован базовый персонализированный текст",
                 level="warn",
             )
@@ -792,13 +909,14 @@ class MessageService:
             if candidate is None:
                 feedback = "верни только JSON {\"message\": \"...\"} с текстом сообщения"
                 continue
+            candidate = sanitize_message(candidate, lead)
             ok, reason = validate_followup_message(candidate, lead, allow_ty=allow_ty)
             if ok:
                 text = candidate.strip()
                 break
             feedback = reason
         if text is None:
-            text = fallback_followup_message(lead)
+            text = sanitize_message(fallback_followup_message(lead), lead)
         ok, reason = validate_followup_message(text, lead, allow_ty=True)
         if not ok:
             raise MessageGenerationError(f"Follow-up не прошёл проверку: {reason}")
