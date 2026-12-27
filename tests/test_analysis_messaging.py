@@ -244,10 +244,21 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
         assert bad not in msg2
     ok, reason = validate_first_message(msg2, lead)
     assert ok, reason
-    # The fallback reads like the reference examples: 6-8 paragraphs, not a card dump.
+    # The fallback reads like the reference examples: 6-11 paragraphs, not a card dump.
     paragraphs = [p for p in msg2.split("\n\n") if p.strip()]
-    assert 6 <= len(paragraphs) <= 8, len(paragraphs)
+    assert 6 <= len(paragraphs) <= 11, len(paragraphs)
     assert "В одном из проектов в этой нише удалось выйти на 3 250 000 рублей выручки." in msg2
+    assert "беру на себя" in msg2
+    assert "Сейчас нет цели вам что-то продать" in msg2
+
+    # Informal infobiz niche gets the «ты» variant like example 6.
+    infobiz_lead = lead_with_analysis(db, niche, niche_label="Продюсирование и запуски", name="Кама")
+    infobiz_msg = fallback_first_message(infobiz_lead)
+    assert infobiz_msg.startswith("Кама, привет!")
+    assert "ты" in infobiz_msg.lower() or "тебя" in infobiz_msg.lower()
+    assert infobiz_msg.endswith("Можем обсудить здесь?")
+    assert MIN_FIRST <= len(infobiz_msg) <= MAX_FIRST
+    assert validate_first_message(infobiz_msg, infobiz_lead, allow_ty=True)[0] is True
 
     f = fallback_followup_message(lead)
     assert 180 <= len(f) <= 500
@@ -271,7 +282,7 @@ def test_generate_first_message_success(db, settings, niche):
     call = llm.calls[0]
     assert call["json_mode"] is True
     assert "первое личное сообщение" in call["messages"][0]["content"]
-    assert "600–1200" in call["messages"][-1]["content"]
+    assert "600–1900" in call["messages"][-1]["content"]
     assert "Ведёт Telegram-канал" in call["messages"][-1]["content"]  # confirmed facts in brief
     events = db.list_events(lead_id=lead["id"])
     assert any(e["type"] == "message_prepared" for e in events)

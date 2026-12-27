@@ -12,10 +12,16 @@ from .enrichment import clean_name, extract_prices, extract_urls, greeting_name
 from .llm import LLMNotConfigured, LLMResponse, clean_content, extract_json
 
 MIN_FIRST = 600
-MAX_FIRST = 1200
+MAX_FIRST = 1900
 MIN_FOLLOWUP = 180
 MAX_FOLLOWUP = 500
 NO_DATA = "данных нет"
+INFORMAL_NICHES = {
+    "обучение заработку", "курсы по заработку в интернете", "обучение монетизации навыков",
+    "продюсирование и запуски", "саморазвитие", "личностный рост", "женские сообщества",
+    "мужские сообщества", "онлайн-тренировки", "фитнес", "здоровый образ жизни (зож)",
+    "правильное питание", "диеты и похудение", "нутрициология", "коучинг",
+}
 
 
 class MessageGenerationError(Exception):
@@ -167,10 +173,10 @@ def _paragraphs_problem(text: str) -> str:
     raw = (text or "").strip()
     paras = [p.strip() for p in re.split(r"\n[ \t]*\n", raw) if p.strip()]
     if len(paras) < 4:
-        return ("сообщение слито в один абзац — раздели на 6–7 абзацев пустой строкой (\\n\\n), "
+        return ("сообщение слито в один абзац — раздели на 6–10 абзацев пустой строкой (\\n\\n), "
                 "как в примерах владельца")
-    if len(paras) > 10:
-        return "слишком много однострочных абзацев — сгруппируй мысли в 6–7 абзацев по 1–3 предложения"
+    if len(paras) > 13:
+        return "слишком много абзацев — сгруппируй мысли в 6–11 абзацев по 1–3 предложения"
     if len(paras[0]) > 100:
         return "приветствие должно быть отдельным коротким абзацем (например: «Марк, добрый день!»)"
     if any(len(p) > 560 for p in paras):
@@ -341,30 +347,41 @@ def _clean_product_name(name: str) -> str:
 
 
 def fallback_first_message(lead: dict[str, Any]) -> str:
-    """Natural first message in the owner's style (like the 3 reference examples).
+    """Natural first message in the owner's style (adapted for niche and tone).
 
-    No card-dumping: 1-2 concrete details woven into live sentences, 6-7 short
+    No card-dumping: 1-2 concrete details woven into live sentences, 7-9 short
     paragraphs separated by blank lines, final question always preserved.
+    Formal «вы» for finance/psychology/esoterics/education; informal «ты» for
+    infobiz/blogger niches (like example 6).
     """
     analysis = lead.get("analysis") or {}
     first = greeting_first_name(lead)
-    greeting = f"{first}, добрый день!" if first else "Добрый день!"
     niche = (lead.get("niche_label") or "").strip()
     niche_low = f"{niche} {lead.get('activity') or ''}".lower()
     is_org = not first
+    informal = (not is_org) and (niche.strip().lower() in INFORMAL_NICHES)
     esoteric = any(k in niche_low for k in ("эзотер", "таро", "таролог", "астролог", "нумеролог", "духовн", "медиум", "ведьм"))
     psychology = any(k in niche_low for k in ("психолог", "психотерап", "коуч", "психиатр"))
     finance = any(k in niche_low for k in ("инвест", "трейд", "финанс", "крипт", "капитал", "продаж", "бизнес", "предприним"))
+    infobiz = informal or any(k in niche_low for k in ("заработ", "монетизац", "продюс", "запуск", "блог", "рилс", "инфобиз"))
 
-    # 1) Intro: alive, no "чем вы занимаетесь: <dump>".
-    if is_org:
+    # 1) Greeting.
+    if informal:
+        greeting = f"{first}, привет!" if first else "Привет!"
+    else:
+        greeting = f"{first}, добрый день!" if first else "Добрый день!"
+
+    # 2) Intro: alive, no "чем вы занимаетесь: <dump>".
+    if informal:
+        intro = "Нашел твой Telegram-канал и посмотрел публикации — сразу видно, что ты говоришь с аудиторией на одном языке 🙂"
+    elif is_org:
         intro = "Нашел ваш Telegram-канал и посмотрел публикации — видно, что у вас сильная команда и уже есть свои продукты 🙂"
     elif psychology or esoteric:
         intro = "Нашел ваш Telegram-канал и посмотрел публикации — сразу видно, что вы говорите с аудиторией на одном языке 🙂"
     else:
         intro = "Нашел ваш Telegram-канал и посмотрел публикации — видно, что вы давно и серьёзно в своей теме 🙂"
 
-    # 2) One natural product detail (not a semicolon list).
+    # 3) One natural product detail (not a semicolon list).
     names: list[str] = []
     for prod in lead.get("products") or []:
         nm = _clean_product_name(str(prod.get("name") or ""))
@@ -373,40 +390,64 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
         if len(names) >= 2:
             break
     hook = ""
-    if len(names) >= 2:
-        hook = (
-            f"Увидел, что у вас уже есть {_lower_first(names[0])} и {_lower_first(names[1])} — "
-            "похоже, у вас сложилась понятная линейка продуктов."
-        )
-    elif names:
-        hook = (
-            f"Увидел, что у вас уже есть {_lower_first(names[0])} — хорошая база, "
-            "с которой можно работать системнее."
-        )
+    if informal:
+        if len(names) >= 2:
+            hook = f"Вижу, что у тебя уже есть {_lower_first(names[0])} и {_lower_first(names[1])} — хорошая база, с которой можно расти."
+        elif names:
+            hook = f"Вижу, что у тебя уже есть {_lower_first(names[0])} — хорошая база, с которой можно расти."
+    else:
+        if len(names) >= 2:
+            hook = (
+                f"Увидел, что у вас уже есть {_lower_first(names[0])} и {_lower_first(names[1])} — "
+                "похоже, у вас сложилась понятная линейка продуктов."
+            )
+        elif names:
+            hook = (
+                f"Увидел, что у вас уже есть {_lower_first(names[0])} — хорошая база, "
+                "с которой можно работать системнее."
+            )
 
-    # 3) Potential based on niche (hypothesis, not a fact dump).
-    if psychology or esoteric:
+    # 4) Potential + what we take on + positioning (hypotheses, not guarantees).
+    if informal:
         potential = (
-            "В вашем случае вижу потенциал в создании полноценного образовательного направления "
-            "на базе вашей экспертности — это позволит масштабировать доход без привязки "
-            "исключительно к личным консультациям."
+            "Вижу потенциал в том, чтобы собрать это в полноценную онлайн-школу "
+            "с ежемесячной выручкой 2–3+ млн рублей и стабильными продажами без твоего постоянного участия."
         )
-    elif finance:
-        potential = (
-            "В вашем случае вижу потенциал в масштабировании обучения и увеличении продаж "
-            "сопровождения — это позволит выйти на стабильный поток клиентов."
+        what_we_take = (
+            "Все процессы беру на себя: от формирования продукта с адекватным чеком и воронок "
+            "до привлечения аудитории, продаж и проведения обучения."
+        )
+        approach = (
+            "Мой подход — не разовые запуски, а стабильный бизнес с постоянными продажами, "
+            "обновлением продуктовой линейки и командой, которая ведёт обучение без твоего участия."
         )
     else:
-        potential = (
-            "В вашем случае вижу потенциал в более системной упаковке продуктов и выстраивании "
-            "стабильного потока клиентов."
+        if psychology or esoteric:
+            potential = (
+                "Есть понимание, как на базе вашей экспертности создать полноценную онлайн-школу "
+                "с перспективой выхода на 2–3 млн рублей ежемесячной выручки, где с вашей стороны "
+                "потребуется минимальное вовлечение."
+            )
+        elif finance:
+            potential = (
+                "В вашем случае вижу потенциал в масштабировании обучения и увеличении продаж "
+                "сопровождения — это позволит выйти на стабильный поток клиентов."
+            )
+        else:
+            potential = (
+                "В вашем случае вижу потенциал в более системной упаковке продуктов и выстраивании "
+                "стабильного потока клиентов."
+            )
+        what_we_take = (
+            "Все процессы по созданию продукта, продажам, контенту, воронкам, привлечению трафика "
+            "и построению команды беру на себя."
         )
-    ideas = (
-        "Есть несколько идей, как выстроить систему привлечения клиентов и автоматизированных "
-        "продаж с перспективой роста выручки."
-    )
+        approach = (
+            "Основа моего подхода — не разовые запуски, а построение стабильного бизнеса "
+            "с постоянными продажами, обновлением продуктовой линейки и командой, которая ведёт обучение без вас."
+        )
 
-    # 4) About the owner + a relevant confirmed case.
+    # 5) About the owner + a relevant confirmed case from the examples.
     if esoteric:
         owner = (
             "Сам занимаюсь продюсированием и комплексным маркетингом, есть опыт работы именно "
@@ -419,27 +460,43 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
             "в нише психологии и создания образовательных продуктов. В одном из проектов "
             "в этой нише удалось выйти на 3 250 000 рублей выручки."
         )
+    elif infobiz:
+        owner = (
+            "Сам занимаюсь продюсированием и комплексным маркетингом. Прямо сейчас есть кейс, "
+            "где с нуля без аудитории и охватов за 5 месяцев построил школу с ежемесячной выручкой 3 млн рублей."
+        )
     else:
         owner = (
             "Сам занимаюсь комплексным маркетингом и продюсированием, есть собственный опыт "
             "создания и продажи образовательных продуктов."
         )
-    offer = (
-        "Хотел бы поделиться своим опытом и показать, какие точки роста вижу конкретно в вашем проекте."
-    )
-    question = "Скажите, можем обсудить это сейчас тут, в переписке?"
 
-    drop_order = ["hook", "ideas"]
-    active = {"hook": hook, "ideas": ideas}
+    if informal:
+        soft_cta = (
+            "Готов поделиться наработками и показать, как можно уже на этой неделе сделать первые "
+            "продажи и дальше только увеличивать обороты."
+        )
+        question = "Можем обсудить здесь?"
+    else:
+        soft_cta = (
+            "Сейчас нет цели вам что-то продать — хочу показать, как это можно реализовать "
+            "конкретно у вас, и поделиться рабочими схемами."
+        )
+        question = "Скажите, можем обсудить это сейчас тут, в переписке?"
+
+    drop_order = ["hook", "approach", "what_we_take"]
+    active = {"hook": hook, "approach": approach, "what_we_take": what_we_take}
 
     def compose() -> str:
         paragraphs = [greeting, intro]
         if active["hook"]:
             paragraphs.append(active["hook"])
         paragraphs.append(potential)
-        if active["ideas"]:
-            paragraphs.append(active["ideas"])
-        paragraphs.extend([owner, offer, question])
+        if active["what_we_take"]:
+            paragraphs.append(active["what_we_take"])
+        if active["approach"]:
+            paragraphs.append(active["approach"])
+        paragraphs.extend([owner, soft_cta, question])
         cleaned = [re.sub(r"[ \t]+", " ", p).strip() for p in paragraphs if p and p.strip()]
         return "\n\n".join(cleaned)
 
@@ -450,7 +507,6 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
         active[key] = ""
         text = compose()
     if len(text) > MAX_FIRST:
-        # Last resort: shorten the intro, keeping the CTA intact.
         intro = _trim_sentence(intro, 90)
         text = compose()
     fillers = [
@@ -532,18 +588,22 @@ class MessageService:
         self.db = db
         self.settings = settings
 
-    def _style_allows_ty(self) -> bool:
-        """Owner examples decide the form of address; default is «вы»."""
+    def _style_allows_ty(self, lead: dict[str, Any] | None = None) -> bool:
+        """Owner examples or informal niche (infobiz/bloggers) decide «ты»; default is «вы»."""
         raw = getattr(self.settings, "style_examples_path", None)
-        if not raw:
-            return False
-        path = Path(raw)
-        try:
-            if path.exists() and path.is_file():
-                text = path.read_text(encoding="utf-8")
-                return bool(text.strip()) and bool(_TY_RE.search(text))
-        except OSError:
-            return False
+        if raw:
+            path = Path(raw)
+            try:
+                if path.exists() and path.is_file():
+                    text = path.read_text(encoding="utf-8")
+                    if text.strip() and _TY_RE.search(text):
+                        return True
+            except OSError:
+                pass
+        if lead:
+            niche = str(lead.get("niche_label") or "").strip().lower()
+            if niche in INFORMAL_NICHES:
+                return True
         return False
 
     @staticmethod
@@ -580,8 +640,13 @@ class MessageService:
         base_task = (
             "Напиши первое персонализированное сообщение эксперту в Telegram в стиле примеров владельца. "
             "Используй только данные ниже, не придумывай факты. "
-            "Приветствие: «Имя, добрый день!», где имя возьми из поля greeting_name (если оно пустое — «Добрый день!»). "
-            "Длина 600–1200 символов, целься в 800–1050. Обращение на «вы». "
+            "Приветствие: «Имя, добрый день!» (для неформальных инфобиз-ниш/блогеров с рилсами допустимо «Имя, привет!»), "
+            "имя возьми из поля greeting_name (если оно пустое — «Добрый день!»). "
+            "Длина 600–1900 символов, целься в 900–1500 (короткие 700–1100 тоже ок). "
+            "Обращение: официальное «вы» для финансов, психологии, эзотерики, образования; для инфоблога/блогеров "
+            "с рилсами и личных брендов в мягких нишах допустимо «ты» (см. пример 6). "
+            "Обязательно раскрой: что мы берём на себя (продукт, продажи, контент, воронки, трафик, команда), "
+            "позиционирование «стабильный бизнес вместо разовых запусков» и мягкий CTA без давления. "
             "Пиши только на русском языке, без лишних английских слов и без названий служебных полей. "
             "Пиши живо, как в примерах: НЕ пересказывай карточку, НЕ пиши «чем вы занимаетесь: …», "
             "«Обратил внимание: …», «На вашем канале около N подписчиков», «Увидел, что у вас уже есть: …; …», "
