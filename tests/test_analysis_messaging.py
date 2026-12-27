@@ -261,19 +261,21 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
         "чем вы занимаетесь", "Обратил внимание:", "На вашем канале около",
         "Увидел, что у вас уже есть:", "сразу видно, что вы говорите с аудиторией на одном языке",
         "Основа моего подхода", "В вашем случае вижу потенциал",
+        "Все процессы по созданию продукта",
     ):
         assert bad not in msg2
     ok, reason = validate_first_message(msg2, lead)
     assert ok, reason
-    # The fallback reads like the reference examples: 6-11 paragraphs, not a card dump.
+    # The fallback reads like the reference examples: 5-9 paragraphs, not a card dump.
     paragraphs = [p for p in msg2.split("\n\n") if p.strip()]
-    assert 6 <= len(paragraphs) <= 11, len(paragraphs)
+    assert 5 <= len(paragraphs) <= 9, len(paragraphs)
     assert "В одном из проектов в этой нише удалось выйти на 3 250 000 рублей выручки." in msg2
-    assert "беру на себя" in msg2
+    assert "Вижу такой же потенциал" in msg2
+    assert "сохранил в заметки" in msg2 or "анализ конкурентов" in msg2
     # No-selling-intent paragraph goes after the case and before the final question.
-    assert "у меня нет цели вам что-то продать или навязать" in msg2
-    assert "приходит много похожих сообщений и спама" in msg2
-    assert msg2.index("3 250 000") < msg2.index("нет цели вам что-то продать") < msg2.index("прямо здесь, в переписке")
+    assert "Нет цели вам что-то продавать или навязывать" in msg2
+    assert "спама вам и так приходит много" in msg2
+    assert msg2.index("3 250 000") < msg2.index("Нет цели вам") < msg2.index("прямо здесь, в переписке")
 
     # Informal infobiz niche gets the «ты» variant like example 6.
     infobiz_lead = lead_with_analysis(db, niche, niche_label="Продюсирование и запуски", name="Кама")
@@ -341,7 +343,7 @@ def test_generate_first_message_success(db, settings, niche):
     call = llm.calls[0]
     assert call["json_mode"] is True
     assert "первое личное сообщение" in call["messages"][0]["content"]
-    assert "600-1900" in call["messages"][-1]["content"]
+    assert "600-1500" in call["messages"][-1]["content"]
     assert "Ведёт Telegram-канал" in call["messages"][-1]["content"]  # confirmed facts in brief
     events = db.list_events(lead_id=lead["id"])
     assert any(e["type"] == "message_prepared" for e in events)
