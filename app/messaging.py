@@ -178,6 +178,37 @@ def _paragraphs_problem(text: str) -> str:
     return ""
 
 
+_ROBOTIC_PHRASES = (
+    "чем вы занимаетесь",
+    "обратил внимание:",
+    "на вашем канале около",
+    "увидел, что у вас уже есть:",
+    "(источник",
+    "источник: описание",
+    "последние посты включали",
+    "аудитория ",
+    "подписчики:",
+    "эксперт ведет",
+    "эксперт ведёт",
+    "публикует контент в telegram-канале",
+    "проведены онлайн-консультации",
+    "наличие телефона для записи",
+)
+
+
+def _robotic_problem(text: str) -> str:
+    """Reject card-dump style ('чем вы занимаетесь: ...', 'Обратил внимание: ...')."""
+    low = re.sub(r"\s+", " ", (text or "").lower().replace("ё", "е"))
+    for phrase in _ROBOTIC_PHRASES:
+        if phrase in low:
+            return (
+                "сообщение выглядит как пересказ карточки/отчёт («" + phrase.strip(": ") +
+                "»). Пиши живо, как в примерах: 1–2 конкретные детали вплети в обычные предложения, "
+                "не перечисляй факты и продукты списком"
+            )
+    return ""
+
+
 def _language_problem(text: str, lead: dict[str, Any], *, allow_ty: bool = False) -> str:
     if not allow_ty:
         m = _TY_RE.search(text)
@@ -205,6 +236,9 @@ def validate_first_message(text: str, lead: dict[str, Any], *, allow_ty: bool = 
     lang_problem = _language_problem(text, lead, allow_ty=allow_ty)
     if lang_problem:
         return False, lang_problem
+    robotic = _robotic_problem(text)
+    if robotic:
+        return False, robotic
     fmt_problem = _paragraphs_problem(text)
     if fmt_problem:
         return False, fmt_problem
@@ -281,148 +315,131 @@ def _trim_sentence(text: str, limit: int) -> str:
     return cut
 
 
-def fallback_first_message(lead: dict[str, Any]) -> str:
-    """Deterministic personalized message in the owner's style, built only from verified data.
+def _lower_first(text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        return ""
+    ch = text[0]
+    if "А" <= ch <= "Я" or ch == "Ё":
+        return ch.lower() + text[1:]
+    return text
 
-    Formatting mirrors the owner's examples: greeting as a separate paragraph, then
-    6-7 paragraphs of 1-3 sentences each separated by blank lines. The final
-    call-to-action question is always preserved; optional details are dropped first.
+
+def _clean_product_name(name: str) -> str:
+    text = re.sub(r"\s+", " ", (name or "").strip())
+    text = re.sub(r"\s*\((?:цена|стоимость)[^)]*\)", "", text, flags=re.I).strip()
+    # Drop trailing parentheticals like "(2 года)" / "(6 видео-уроков)" — they read noisy.
+    text = re.sub(r"\s*\([^)]*\)\s*$", "", text).strip()
+    if not text or text.lower() == NO_DATA or "цена не указана" in text.lower():
+        return ""
+    if len(text) > 95:
+        cut = text[:95].rsplit(" ", 1)[0].rstrip(" .,;:—-")
+        if cut.count("«") > cut.count("»"):
+            cut += "»"
+        text = cut
+    return text.rstrip(" .,;:—-")
+
+
+def fallback_first_message(lead: dict[str, Any]) -> str:
+    """Natural first message in the owner's style (like the 3 reference examples).
+
+    No card-dumping: 1-2 concrete details woven into live sentences, 6-7 short
+    paragraphs separated by blank lines, final question always preserved.
     """
     analysis = lead.get("analysis") or {}
     first = greeting_first_name(lead)
     greeting = f"{first}, добрый день!" if first else "Добрый день!"
-    activity = (lead.get("activity") or "").strip()
     niche = (lead.get("niche_label") or "").strip()
-    # Avoid garbled mixed-script activity strings from source pages.
-    if activity and re.search(r"[А-Яа-яЁё][A-Za-z]|[A-Za-z][А-Яа-яЁё]", activity):
-        activity = ""
-    if activity and activity.lower() != NO_DATA:
-        intro = f"Нашел ваш Telegram-канал и изучил, чем вы занимаетесь: {_trim_sentence(activity, 230)}"
-        if not intro.endswith("."):
-            intro += "."
-    elif niche:
-        intro = f"Нашел ваш Telegram-канал и изучил ваш проект в нише «{niche}»."
-    else:
-        intro = "Нашел ваш Telegram-канал и изучил информацию о вашем проекте."
-
-    facts = [
-        f.get("claim", "")
-        for f in (analysis.get("facts") or [])
-        if isinstance(f, dict) and f.get("claim") and f["claim"].lower() != NO_DATA
-    ]
-    activity_low = (activity or "").lower()
-    cleaned_facts: list[str] = []
-    for f in facts:
-        low = f.lower()
-        if low.startswith(("эксперт/проект", "ниша:")):
-            continue
-        if lead.get("subscribers") and ("подписчик" in low or "подписчики" in low):
-            continue
-        if activity_low and activity_low != NO_DATA and (low in activity_low or activity_low in low):
-            continue
-        cleaned_facts.append(f)
-    facts_sentence = ""
-    if cleaned_facts:
-        facts_sentence = _trim_sentence(
-            "Обратил внимание: " + "; ".join(
-                _trim_sentence(f, 130).rstrip(".") for f in cleaned_facts[:2]
-            ) + ".",
-            420,
-        )
-
-    subs_sentence = ""
-    if lead.get("subscribers"):
-        subs_sentence = f"На вашем канале около {lead['subscribers']} подписчиков — это заметная аудитория."
-
-    products = lead.get("products") or []
-    product_bits: list[str] = []
-    for p in products[:3]:
-        pname = _trim_sentence(str(p.get("name") or "").strip(), 90)
-        price = str(p.get("price") or "").strip()
-        if not pname or pname.lower() == NO_DATA:
-            continue
-        price_low = price.lower()
-        if price and price_low != NO_DATA and "цена не указана" not in price_low:
-            product_bits.append(f"{pname} ({price})")
-        else:
-            product_bits.append(pname)
-    products_sentence = ""
-    if product_bits:
-        products_sentence = _trim_sentence("Увидел, что у вас уже есть: " + "; ".join(product_bits) + ".", 430)
-
-    growth = [
-        g for g in (analysis.get("growth_points") or [])
-        if isinstance(g, str) and g.strip() and g.strip().lower() != NO_DATA
-    ]
-    if growth:
-        growth_sentence = f"Вижу потенциал в том, чтобы усилить это направление: {_trim_sentence(growth[0], 170)}"
-        if not growth_sentence.endswith("."):
-            growth_sentence += "."
-    else:
-        growth_sentence = "Вижу потенциал в более системной упаковке продуктов, воронки и запусков."
-
-    understanding_phrase = (
-        "Есть понимание, как выстроить системное привлечение аудитории и автоматизированные продажи, "
-        "сняв с вас большую часть задач по маркетингу."
-    )
-    # Owner's confirmed cases from the examples (use only a relevant one, never invent numbers).
-    niche_low = f"{niche} {activity}".lower()
+    niche_low = f"{niche} {lead.get('activity') or ''}".lower()
+    is_org = not first
     esoteric = any(k in niche_low for k in ("эзотер", "таро", "таролог", "астролог", "нумеролог", "духовн", "медиум", "ведьм"))
     psychology = any(k in niche_low for k in ("психолог", "психотерап", "коуч", "психиатр"))
-    if esoteric:
-        owner_sentence = (
-            "Сам занимаюсь продюсированием и комплексным маркетингом, есть опыт работы именно в нише эзотерики. "
-            "В одном из проектов за 5 месяцев с нуля удалось вывести эксперта на 2,5 млн рублей ежемесячной выручки."
+    finance = any(k in niche_low for k in ("инвест", "трейд", "финанс", "крипт", "капитал", "продаж", "бизнес", "предприним"))
+
+    # 1) Intro: alive, no "чем вы занимаетесь: <dump>".
+    if is_org:
+        intro = "Нашел ваш Telegram-канал и посмотрел публикации — видно, что у вас сильная команда и уже есть свои продукты 🙂"
+    elif psychology or esoteric:
+        intro = "Нашел ваш Telegram-канал и посмотрел публикации — сразу видно, что вы говорите с аудиторией на одном языке 🙂"
+    else:
+        intro = "Нашел ваш Telegram-канал и посмотрел публикации — видно, что вы давно и серьёзно в своей теме 🙂"
+
+    # 2) One natural product detail (not a semicolon list).
+    names: list[str] = []
+    for prod in lead.get("products") or []:
+        nm = _clean_product_name(str(prod.get("name") or ""))
+        if nm and nm not in names:
+            names.append(nm)
+        if len(names) >= 2:
+            break
+    hook = ""
+    if len(names) >= 2:
+        hook = (
+            f"Увидел, что у вас уже есть {_lower_first(names[0])} и {_lower_first(names[1])} — "
+            "похоже, у вас сложилась понятная линейка продуктов."
         )
-    elif psychology:
-        owner_sentence = (
-            "Сам занимаюсь комплексным маркетингом и продюсированием, есть опыт работы именно в нише психологии "
-            "и создания образовательных продуктов. В одном из проектов в этой нише удалось выйти на 3 250 000 рублей выручки."
+    elif names:
+        hook = (
+            f"Увидел, что у вас уже есть {_lower_first(names[0])} — хорошая база, "
+            "с которой можно работать системнее."
+        )
+
+    # 3) Potential based on niche (hypothesis, not a fact dump).
+    if psychology or esoteric:
+        potential = (
+            "В вашем случае вижу потенциал в создании полноценного образовательного направления "
+            "на базе вашей экспертности — это позволит масштабировать доход без привязки "
+            "исключительно к личным консультациям."
+        )
+    elif finance:
+        potential = (
+            "В вашем случае вижу потенциал в масштабировании обучения и увеличении продаж "
+            "сопровождения — это позволит выйти на стабильный поток клиентов."
         )
     else:
-        owner_sentence = (
-            "Сам занимаюсь комплексным маркетингом и продюсированием, есть собственный опыт создания "
-            "и продажи образовательных продуктов."
+        potential = (
+            "В вашем случае вижу потенциал в более системной упаковке продуктов и выстраивании "
+            "стабильного потока клиентов."
         )
-    offer_sentence = (
-        "Хотел бы поделиться своими наработками и показать, какие точки роста вижу конкретно в вашем проекте."
+    ideas = (
+        "Есть несколько идей, как выстроить систему привлечения клиентов и автоматизированных "
+        "продаж с перспективой роста выручки."
+    )
+
+    # 4) About the owner + a relevant confirmed case.
+    if esoteric:
+        owner = (
+            "Сам занимаюсь продюсированием и комплексным маркетингом, есть опыт работы именно "
+            "в нише эзотерики. В одном из проектов за 5 месяцев с нуля удалось вывести эксперта "
+            "на 2,5 млн рублей ежемесячной выручки."
+        )
+    elif psychology:
+        owner = (
+            "Сам занимаюсь комплексным маркетингом и продюсированием, есть опыт работы именно "
+            "в нише психологии и создания образовательных продуктов. В одном из проектов "
+            "в этой нише удалось выйти на 3 250 000 рублей выручки."
+        )
+    else:
+        owner = (
+            "Сам занимаюсь комплексным маркетингом и продюсированием, есть собственный опыт "
+            "создания и продажи образовательных продуктов."
+        )
+    offer = (
+        "Хотел бы поделиться своим опытом и показать, какие точки роста вижу конкретно в вашем проекте."
     )
     question = "Скажите, можем обсудить это сейчас тут, в переписке?"
 
-    # Optional blocks are dropped in this order if the message is too long.
-    drop_order = ["facts", "products", "subs", "growth"]
-    active = {
-        "facts": facts_sentence, "products": products_sentence,
-        "subs": subs_sentence, "growth": growth_sentence,
-    }
+    drop_order = ["hook", "ideas"]
+    active = {"hook": hook, "ideas": ideas}
 
     def compose() -> str:
-        # Group facts into 2-3 sentences per paragraph like the owner's examples.
-        p2 = intro
-        if active["facts"]:
-            p2 = f"{intro} {active['facts']}"
-        if len(p2) > 560 and active["facts"]:
-            paragraphs = [greeting, intro, active["facts"]]
-        else:
-            paragraphs = [greeting, p2]
-        p3_parts = []
-        if active["products"]:
-            p3_parts.append(active["products"])
-        if active["subs"]:
-            p3_parts.append(active["subs"])
-        if active["products"]:
-            p3_parts.append(
-                "Похоже, у вас выстроена понятная линейка продуктов и есть база, с которой можно работать системнее."
-            )
-        if p3_parts:
-            paragraphs.append(" ".join(p3_parts))
-        if active["growth"]:
-            paragraphs.append(f"{active['growth']} {understanding_phrase}")
-        else:
-            paragraphs.append(understanding_phrase)
-        paragraphs.append(owner_sentence)
-        paragraphs.append(offer_sentence)
-        paragraphs.append(question)
+        paragraphs = [greeting, intro]
+        if active["hook"]:
+            paragraphs.append(active["hook"])
+        paragraphs.append(potential)
+        if active["ideas"]:
+            paragraphs.append(active["ideas"])
+        paragraphs.extend([owner, offer, question])
         cleaned = [re.sub(r"[ \t]+", " ", p).strip() for p in paragraphs if p and p.strip()]
         return "\n\n".join(cleaned)
 
@@ -434,9 +451,8 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
         text = compose()
     if len(text) > MAX_FIRST:
         # Last resort: shorten the intro, keeping the CTA intact.
-        intro = _trim_sentence(intro, 110)
+        intro = _trim_sentence(intro, 90)
         text = compose()
-    # Ensure minimum length by adding a soft filler paragraph BEFORE the final question.
     fillers = [
         "Если интересно, могу коротко прислать пару идей по вашему проекту.",
         "Буду признателен за короткий ответ.",
@@ -567,6 +583,10 @@ class MessageService:
             "Приветствие: «Имя, добрый день!», где имя возьми из поля greeting_name (если оно пустое — «Добрый день!»). "
             "Длина 600–1200 символов, целься в 800–1050. Обращение на «вы». "
             "Пиши только на русском языке, без лишних английских слов и без названий служебных полей. "
+            "Пиши живо, как в примерах: НЕ пересказывай карточку, НЕ пиши «чем вы занимаетесь: …», "
+            "«Обратил внимание: …», «На вашем канале около N подписчиков», «Увидел, что у вас уже есть: …; …», "
+            "«Аудитория N подписчиков», не перечисляй факты и продукты списком — вплети 1–2 конкретные детали "
+            "в обычные живые предложения. "
             "ФОРМАТИРОВАНИЕ ОБЯЗАТЕЛЬНО: 6–7 абзацев по 1–3 предложения, между абзацами пустая строка "
             "(в JSON это \\n\\n). Приветствие — отдельный первый абзац, вопрос — отдельный последний; "
             "не дроби на однострочные абзацы. "

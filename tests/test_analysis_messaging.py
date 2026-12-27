@@ -173,6 +173,17 @@ def test_validate_first_message_rules():
     # A link that exists in the card is allowed.
     good_url = valid_first_message().replace("Хотел бы поделиться", "Подробнее: https://barton.ru Хотел бы поделиться")
     assert validate_first_message(good_url, lead)[0] is True
+    # Card-dump / robotic phrases are rejected.
+    robotic = valid_first_message().replace(
+        "Скажите, можем", "Обратил внимание: у вас есть клуб. Скажите, можем"
+    )
+    ok, reason = validate_first_message(robotic, lead)
+    assert not ok and "карточк" in reason
+    robotic2 = valid_first_message().replace(
+        "Нашел ваш Telegram-канал", "Нашел ваш Telegram-канал и изучил, чем вы занимаетесь: психолог"
+    )
+    assert validate_first_message(robotic2, lead)[0] is False
+
     # Formatting: one merged wall of text must be rejected.
     merged = " ".join(valid_first_message().split("\n"))
     ok, reason = validate_first_message(merged, lead)
@@ -227,10 +238,16 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     msg2 = fallback_first_message(lead)
     assert MIN_FIRST <= len(msg2) <= MAX_FIRST
     assert msg2.startswith("Марк, добрый день!")
-    assert "20 900" in msg2  # price comes from the verified card
+    assert "клуб «Бартон»" in msg2  # one natural product detail, not a data dump
     assert "Скажите, можем обсудить это сейчас тут, в переписке?" in msg2
+    for bad in ("чем вы занимаетесь", "Обратил внимание:", "На вашем канале около", "Увидел, что у вас уже есть:"):
+        assert bad not in msg2
     ok, reason = validate_first_message(msg2, lead)
     assert ok, reason
+    # The fallback reads like the reference examples: 6-8 paragraphs, not a card dump.
+    paragraphs = [p for p in msg2.split("\n\n") if p.strip()]
+    assert 6 <= len(paragraphs) <= 8, len(paragraphs)
+    assert "В одном из проектов в этой нише удалось выйти на 3 250 000 рублей выручки." in msg2
 
     f = fallback_followup_message(lead)
     assert 180 <= len(f) <= 500
