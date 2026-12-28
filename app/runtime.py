@@ -44,7 +44,7 @@ class AppRuntime:
             self.llm.set_model(saved_model)
         self.runtime = TelegramRuntime(settings, self.db)
         self.websearch = DuckDuckGoSource(self.http)
-        self.enricher = Enricher(self.db, self.http, settings, self.websearch)
+        self.enricher = Enricher(self.db, self.http, settings, self.websearch, tg_runtime=self.runtime)
         self.analysis_service = AnalysisService(self.db, settings)
         self.message_service = MessageService(self.db, settings)
         self.gate = SendGate(self.db, settings)

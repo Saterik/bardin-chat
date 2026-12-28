@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .db import normalize_username, to_iso
-from .enrichment import extract_prices, extract_urls
+from .enrichment import extract_prices, extract_urls, is_non_expert_organization
 from .messaging import (
     MessageService,
     fallback_followup_message,
@@ -59,6 +59,17 @@ class LeadPipeline:
         lead = self.enricher.enrich(lead_id)
         if not lead or lead.get("contact_type") == "none":
             return lead or self.db.get_lead(lead_id)
+        if is_non_expert_organization(lead):
+            updated = self.db.update_lead(
+                lead_id, status=STATUS_UNUSABLE,
+                last_error="Банк/организация, а не персональный эксперт — пропущен",
+            )
+            self.db.log(
+                lead.get("session_id"), lead_id, "non_expert_filtered",
+                f"Лид «{lead.get('name') or lead_id}» пропущен: банк/организация, не эксперт",
+                level="warn",
+            )
+            return updated or lead
         return self.analysis_service.analyze_lead(lead_id, ctx)
 
 

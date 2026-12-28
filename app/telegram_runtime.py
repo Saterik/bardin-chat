@@ -338,6 +338,71 @@ class TelegramRuntime:
             raise TelegramNotConfigured(f"Аккаунт «{account_name}» не подключён")
         return self.call(self._send(account_name, username, text), timeout=timeout)
 
+    # ------------------------------------------------------------------ public channel info (pinned posts)
+    async def _fetch_channel_posts(self, username: str, limit: int = 25) -> dict[str, Any]:
+        """Read recent channel posts and the pinned post via a connected userbot (read-only)."""
+        from telethon.tl.functions.channels import GetFullChannelRequest
+
+        names = self.connected_accounts()
+        if not names:
+            return {}
+        client = self._clients.get(names[0])
+        if client is None:
+            return {}
+        entity = await client.get_entity(username)
+        pinned_posts: list[dict[str, Any]] = []
+        posts: list[dict[str, Any]] = []
+
+        def _post_dict(m, *, pinned: bool) -> dict[str, Any] | None:
+            text = (getattr(m, "message", None) or "").strip()
+            if not text:
+                return None
+            dt = getattr(m, "date", None)
+            return {
+                "id": getattr(m, "id", None),
+                "text": text,
+                "date": dt.isoformat() if dt is not None else None,
+                "views": str(getattr(m, "views", "") or ""),
+                "pinned": pinned,
+            }
+
+        pinned_id = None
+        try:
+            full = await client(GetFullChannelRequest(entity))
+            pinned_id = getattr(getattr(full, "full_chat", None), "pinned_msg_id", None)
+        except Exception:  # noqa: BLE001
+            pinned_id = None
+        if pinned_id:
+            try:
+                pmsgs = await client.get_messages(entity, ids=[pinned_id])
+                if pmsgs is not None and not isinstance(pmsgs, list):
+                    pmsgs = [pmsgs]
+                for m in pmsgs or []:
+                    item = _post_dict(m, pinned=True)
+                    if item:
+                        pinned_posts.append(item)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            msgs = await client.get_messages(entity, limit=limit)
+            for m in msgs or []:
+                if pinned_id and getattr(m, "id", None) == pinned_id:
+                    continue
+                item = _post_dict(m, pinned=bool(getattr(m, "pinned", False)))
+                if item:
+                    posts.append(item)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"pinned_posts": pinned_posts, "posts": posts}
+
+    def fetch_channel_posts(self, username: str, limit: int = 25, timeout: float = 25.0) -> dict[str, Any]:
+        if not self.connected_accounts():
+            return {}
+        try:
+            return self.call(self._fetch_channel_posts(username, limit), timeout=timeout)
+        except Exception:  # noqa: BLE001
+            return {}
+
     # ------------------------------------------------------------------ login flow
     async def _start_login(self, cfg) -> dict[str, Any]:
         TelegramClient, _, errors = self._import_telethon()

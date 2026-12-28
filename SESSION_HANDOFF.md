@@ -188,6 +188,19 @@
       (`_emoji_count`), отклоняет >2, `sanitize_message` и `_greeting_problem` требуют 🙂 в
       приветствии. Правило прописано в `copywriter.md`, `style.md`, `examples.md`, `followup.md`
       и в task-промпте; fallback и followup-fallback ставят 🙂 и 🔥.
+    - **Глубокий анализ ТГ Канала (28.12.2026):** `TelegramRuntime.fetch_channel_posts` через подключённый
+      аккаунт забирает последние посты и закреплённый пост (`GetFullChannelRequest.pinned_msg_id`);
+      `Enricher` (получает `tg_runtime` из `AppRuntime`) мержит pinned + посты в `raw.evidence.tme`;
+      `build_dossier` выводит отдельный блок «ЗАКРЕПЛЁННЫЕ ПОСТЫ» и до 20 постов (фрагменты до 800
+      символов, лимит досье 24000). `analyst.md` и task-промпт требуют опираться на описание канала,
+      посты и закреплённые посты как главный источник, не смешивать посторонние бизнесы.
+    - **Фильтр банков/организаций:** `is_non_expert_organization()` в `enrichment.py` (банк, брокер,
+      биржа, ПАО/ООО, управляющая/инвестиционная компания, известные банки/брокеры, институт,
+      университет, академия, министерство и т.п.). `LeadPipeline.process_new_lead` и
+      `AnalysisService.analyze_lead` помечают такие лиды как `unusable` с событием
+      `non_expert_filtered` до генерации сообщения.
+    - **Форматирование абзацев:** `sanitize_message` превращает одиночные переносы строк в пустые
+      строки между абзацами; `_paragraphs_problem` отклоняет сообщения без пустой строки между абзацами.
     - **Follow-up 100% после 48ч и первым в очереди:** планировщик `WorkerManager._scheduler_loop`
       делает немедленный проход сразу после старта/перезапуска (раньше ждал 30с), интервал по
       умолчанию 5с (`SCHEDULER_INTERVAL` в config). В `_run_outreach` перед подготовкой/отправкой

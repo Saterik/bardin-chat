@@ -142,12 +142,14 @@ def parse_tme_page(html: str, username: str = "") -> TmeProfile:
         time_node = block.select_one("time[datetime]")
         views_node = block.select_one(".tgme_widget_message_views")
         post_id = block.get("data-post") or ""
+        block_cls = " ".join(block.get("class") or []).lower()
         posts.append(
             {
                 "id": post_id,
                 "text": text,
                 "date": time_node.get("datetime") if time_node else None,
                 "views": _clean_text(views_node) or None,
+                "pinned": ("pinned" in block_cls) or text.lower().startswith("закреплённое сообщение"),
             }
         )
 

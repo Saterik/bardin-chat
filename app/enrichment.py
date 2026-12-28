@@ -19,6 +19,8 @@ from .sources.infohit import parse_infohit_company
 from .sources.tme import TmeProfile, fetch_tme, tme_username_from_url
 from .sources.websearch import DuckDuckGoSource
 
+NO_DATA = "данных нет"
+
 SOCIAL_HOSTS: list[tuple[str, tuple[str, ...]]] = [
     ("telegram", ("t.me", "telegram.me", "telegram.dog")),
     ("vk", ("vk.com", "vk.ru", "m.vk.com")),
@@ -239,6 +241,40 @@ def classify_url(url: str) -> tuple[str, str]:
     return "website", url
 
 
+_NON_EXPERT_ORG_RE = re.compile(
+    r"(?i)(?:\bбанк\b|\bбанка\b|\bбанком\b|сбербанк|сбербанк|сбер\b|альфа[- ]?банк|альфа[- ]?инвест|"
+    r"alfa[- ]?bank|alfa[- ]?capital|втб\b|тинькофф|т[- ]?банк|газпромбанк|росбанк|промсвязьбанк|\bпсб\b|"
+    r"совкомбанк|райффайзен|россельхозбанк|московский кредитный банк|\bмкб\b|открытие брокер|\bброкер\b|"
+    r"управляющая компания|инвестиционная компания|финансовая компания|страховая компания|"
+    r"микрофинансовая|ломбард|биржа|мосбиржа|moex|\bбкс\b|\bфинам\b|\bатон\b|арсагера|доходъ|"
+    r"кит финанс|\bвелес\b|\bцерера\b|лермонтов|холдинг|корпорац|\bпао\b|\bоао\b|\bзао\b|\bооо\b|\bао\b|"
+    r"группа компаний|\bгк\b|министерство|ведомство|администрация|правительство|"
+    r"\bинститут\b|\bуниверситет\b|\bакадемия\b|\bассоциация\b|\bпалата\b)",
+)
+
+
+def is_non_expert_organization(lead: dict[str, Any]) -> bool:
+    """True for banks/brokers/companies/institutions that are not individual experts."""
+    parts: list[str] = [str(lead.get("name") or "")]
+    activity = str(lead.get("activity") or "")
+    if activity and activity.lower() != NO_DATA:
+        parts.append(activity[:300])
+    raw = lead.get("raw") or {}
+    evidence = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
+    tme = evidence.get("tme") if isinstance(evidence.get("tme"), dict) else {}
+    if tme:
+        parts.append(str(tme.get("title") or ""))
+        parts.append(str(tme.get("description") or "")[:500])
+    candidate = raw.get("candidate") if isinstance(raw.get("candidate"), dict) else {}
+    if candidate:
+        parts.append(str(candidate.get("name") or ""))
+        parts.append(str(candidate.get("description") or "")[:500])
+    text = " ".join(p for p in parts if p).strip()
+    if not text:
+        return False
+    return bool(_NON_EXPERT_ORG_RE.search(text))
+
+
 def extract_prices(text: str | None) -> list[str]:
     if not text:
         return []
@@ -274,11 +310,12 @@ def _normalize_price_token(token: str) -> str:
 
 
 class Enricher:
-    def __init__(self, db, http, settings, websearch: DuckDuckGoSource | None = None):
+    def __init__(self, db, http, settings, websearch: DuckDuckGoSource | None = None, tg_runtime=None):
         self.db = db
         self.http = http
         self.settings = settings
         self.websearch = websearch or DuckDuckGoSource(http)
+        self.tg_runtime = tg_runtime
 
     # ------------------------------------------------------------------ website
     def fetch_website(self, url: str, max_pages: int = 3) -> dict[str, Any] | None:
@@ -419,6 +456,38 @@ class Enricher:
                 evidence["tme"] = profile.to_dict()
             except Exception:  # noqa: BLE001
                 profile = None
+
+        # 1b. If a Telegram account is connected, pull more channel posts and the
+        # pinned post via MTProto (the public preview often omits pinned posts).
+        if profile is not None and profile.is_alive and tg_username and self.tg_runtime is not None:
+            try:
+                connected = self.tg_runtime.connected_accounts() if hasattr(self.tg_runtime, "connected_accounts") else []
+                fetcher = getattr(self.tg_runtime, "fetch_channel_posts", None)
+                if connected and callable(fetcher):
+                    extra = fetcher(tg_username, limit=25) or {}
+                    pinned = list(extra.get("pinned_posts") or [])
+                    fresh_posts = list(extra.get("posts") or [])
+                    seen_ids: set[str] = set()
+                    merged: list[dict[str, Any]] = []
+                    for p in [*pinned, *fresh_posts]:
+                        pid = str(p.get("id") or p.get("text") or "")[:80]
+                        if not str(p.get("text") or "").strip() or pid in seen_ids:
+                            continue
+                        seen_ids.add(pid)
+                        merged.append(p)
+                    for p in profile.posts:
+                        pid = str(p.get("id") or p.get("text") or "")[:80]
+                        if pid in seen_ids:
+                            continue
+                        seen_ids.add(pid)
+                        merged.append(p)
+                    if merged:
+                        profile.posts = merged[:35]
+                        evidence["tme"] = profile.to_dict()
+                    if pinned:
+                        evidence["tme"]["pinned_posts"] = pinned
+            except Exception as exc:  # noqa: BLE001
+                raw.setdefault("tg_posts_errors", []).append(str(exc)[:200])
 
         # 2. Collect URLs from existing card data + t.me profile.
         url_contexts: list[tuple[str, str]] = []  # (url, where)

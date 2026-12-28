@@ -328,6 +328,40 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     assert ok, reason
 
 
+def test_non_expert_organizations_are_filtered(db, settings, niche):
+    from app.enrichment import is_non_expert_organization
+
+    assert is_non_expert_organization({"name": "Альфа-Инвестиции"}) is True
+    assert is_non_expert_organization({"name": "Сбербанк Инвестиции"}) is True
+    assert is_non_expert_organization({"name": "Открытие Брокер"}) is True
+    assert is_non_expert_organization({"name": "Кирилл Стулов | Инвестиции в недвижимость"}) is False
+    assert is_non_expert_organization({"name": "Психолог Марк Бартон"}) is False
+
+    session = make_session(db, niche["id"])
+    bank = make_lead(db, niche, session_id=session["id"], name="Альфа-Инвестиции", status="new")
+    llm = FakeLLM([])
+    ctx = make_ctx(db, settings, session["id"], "searcher", llm)
+    updated = AnalysisService(db, settings).analyze_lead(bank["id"], ctx)
+    assert updated["status"] == "unusable"
+    assert "банк" in (updated.get("last_error") or "").lower()
+    assert llm.calls == []
+    assert any(e["type"] == "non_expert_filtered" for e in db.list_events(lead_id=bank["id"]))
+
+
+def test_dossier_includes_pinned_posts_and_all_channel_posts(db, niche):
+    lead = make_lead(db, niche, raw={"evidence": {
+        "tme": {
+            "kind": "channel", "subscribers": 1000, "title": "Канал", "description": "Описание",
+            "pinned_posts": [{"text": "Закреп: мой флагманский курс по инвестициям"}],
+            "posts": [{"text": f"Пост номер {i} про продукт и цены"} for i in range(15)],
+        },
+    }})
+    dossier = build_dossier(lead)
+    assert "ЗАКРЕПЛЁННЫЕ ПОСТЫ" in dossier
+    assert "Закреп: мой флагманский курс по инвестициям" in dossier
+    assert "Пост номер 14" in dossier
+
+
 def test_sanitize_message_applies_owner_formatting_rules():
     from app.messaging import sanitize_message
 
@@ -349,7 +383,14 @@ def test_sanitize_message_applies_owner_formatting_rules():
     assert ok, reason
 
     named = sanitize_message("Старый, добрый день!\n\nТекст", {"name": "Инна"})
-    assert named.startswith("Инна, добрый день!")
+    assert named.startswith("Инна, добрый день!🙂")
+
+    # Single line breaks between paragraphs are normalized to blank-line paragraphs.
+    single_nl = valid_first_message("CIQ").replace("\n\n", "\n")
+    fixed = sanitize_message(single_nl, lead)
+    assert "\n\n" in fixed
+    ok, reason = validate_first_message(fixed, lead)
+    assert ok, reason
 
 
 # ---------------------------------------------------------------------- first message generation

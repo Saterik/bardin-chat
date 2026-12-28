@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .db import now_iso
+from .enrichment import is_non_expert_organization
 from .llm import LLMNotConfigured, extract_json
 
 NO_DATA = "данных нет"
@@ -127,12 +128,27 @@ def build_dossier(lead: dict[str, Any]) -> str:
         if tme.get("description"):
             lines.append(f"Описание: {tme['description'][:800]}")
         posts = tme.get("posts") or []
-        if posts:
-            lines.append("Последние посты (фрагменты):")
-            for p in posts[:10]:
+        pinned_posts = list(tme.get("pinned_posts") or [])
+        if not pinned_posts:
+            pinned_posts = [p for p in posts if isinstance(p, dict) and p.get("pinned")]
+        pinned_texts = {(p.get("text") or "").strip() for p in pinned_posts if isinstance(p, dict)}
+        if pinned_posts:
+            lines.append("ЗАКРЕПЛЁННЫЕ ПОСТЫ (главный источник о продуктах и офферах, читай внимательно):")
+            for p in pinned_posts[:4]:
                 text = (p.get("text") or "").strip()
                 if text:
-                    lines.append(f"  - {text[:450]}")
+                    lines.append(f"  - {text[:1500]}")
+        if posts:
+            lines.append("Посты ТГ Канала (читай все, там описание деятельности, продуктов и офферов):")
+            shown = 0
+            for p in posts:
+                text = (p.get("text") or "").strip()
+                if not text or text in pinned_texts:
+                    continue
+                lines.append(f"  - {text[:800]}")
+                shown += 1
+                if shown >= 20:
+                    break
 
     website = evidence.get("website") or {}
     if website:
@@ -158,7 +174,7 @@ def build_dossier(lead: dict[str, Any]) -> str:
                      "Если данных для вывода нет, пиши «данных нет».")
 
     dossier = "\n".join(lines)
-    return dossier[:16000]
+    return dossier[:24000]
 
 
 class AnalysisService:
@@ -215,6 +231,17 @@ class AnalysisService:
         lead = self.db.get_lead(lead_id)
         if not lead:
             raise AnalysisError(f"Лид #{lead_id} не найден")
+        if is_non_expert_organization(lead):
+            updated = self.db.update_lead(
+                lead_id, status="unusable",
+                last_error="Банк/организация, а не персональный эксперт — пропущен",
+            )
+            self.db.log(
+                lead.get("session_id"), lead_id, "non_expert_filtered",
+                f"Лид «{lead.get('name') or lead_id}» пропущен: банк/организация, не эксперт",
+                level="warn",
+            )
+            return updated or lead
         dossier = build_dossier(lead)
         task = (
             "Проанализируй бизнес эксперта по данным ниже. Используй только эти данные, "
