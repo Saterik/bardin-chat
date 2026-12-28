@@ -104,7 +104,7 @@ class Settings:
     followup_min_hours: float = 24.0
     followup_max_hours: float = 48.0
     dead_after_days: float = 5.0
-    scheduler_interval: float = 30.0
+    scheduler_interval: float = 5.0
 
     # Telegram sending safety limits
     cold_delay_min: float = 45.0
@@ -363,7 +363,7 @@ def load_settings(
         followup_min_hours=_float(os.getenv("FOLLOWUP_MIN_HOURS"), 24.0),
         followup_max_hours=_float(os.getenv("FOLLOWUP_MAX_HOURS"), 48.0),
         dead_after_days=_float(os.getenv("DEAD_AFTER_DAYS"), 5.0),
-        scheduler_interval=_float(os.getenv("SCHEDULER_INTERVAL"), 30.0),
+        scheduler_interval=_float(os.getenv("SCHEDULER_INTERVAL"), 5.0),
         dry_run=_bool(os.getenv("DRY_RUN"), False),
         host=(os.getenv("HOST") or "127.0.0.1").strip(),
         port=_int(os.getenv("PORT"), 8787),

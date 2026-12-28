@@ -197,6 +197,20 @@ def test_validate_first_message_rules():
     tg_text = valid_first_message().replace("ТГ Канал", "Telegram-канал", 1)
     ok, reason = validate_first_message(tg_text, lead)
     assert not ok and "ТГ Канал" in reason
+    # Spammy @handles and subscriber counts are rejected.
+    mention_text = valid_first_message().replace("ТГ Канал", "ТГ Канал @somechannel", 1)
+    ok, reason = validate_first_message(mention_text, lead)
+    assert not ok and "@ники" in reason
+    subs_text = valid_first_message().replace("ТГ Канал", "ТГ Канал на 9220 подписчиков", 1)
+    ok, reason = validate_first_message(subs_text, lead)
+    assert not ok and "подписчиков" in reason
+    # Starting with «Сразу скажу: я занимаюсь...» sounds salesy and is rejected.
+    salesy_text = valid_first_message().replace(
+        "Нашел ваш ТГ Канал, посмотрел публикации и сайт, чтобы понять, как у вас сейчас выстроен маркетинг.",
+        "Сразу скажу: я занимаюсь комплексным маркетингом и продюсированием.",
+    )
+    ok, reason = validate_first_message(salesy_text, lead)
+    assert not ok and "карточк" in reason
 
     # Formatting: one merged wall of text must be rejected.
     merged = " ".join(valid_first_message().split("\n"))
@@ -271,10 +285,11 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     assert 5 <= len(paragraphs) <= 9, len(paragraphs)
     assert "В одном из проектов в этой нише удалось выйти на 3 250 000 рублей выручки." in msg2
     assert "Вижу такой же потенциал" in msg2
-    assert "сохранил в заметки" in msg2 or "анализ конкурентов" in msg2
+    assert "с тех пор" in msg2.lower()
+    assert "А тут посмотрел" in msg2
     # No-selling-intent paragraph goes after the case and before the final question.
     assert "Нет цели вам что-то продавать или навязывать" in msg2
-    assert "спама вам и так приходит много" in msg2
+    assert "спама вам и так хватает" in msg2
     assert msg2.index("3 250 000") < msg2.index("Нет цели вам") < msg2.index("прямо здесь, в переписке")
 
     # Informal infobiz niche gets the «ты» variant like example 6.
@@ -343,7 +358,7 @@ def test_generate_first_message_success(db, settings, niche):
     call = llm.calls[0]
     assert call["json_mode"] is True
     assert "первое личное сообщение" in call["messages"][0]["content"]
-    assert "600-1500" in call["messages"][-1]["content"]
+    assert "500-1100" in call["messages"][-1]["content"]
     assert "Ведёт Telegram-канал" in call["messages"][-1]["content"]  # confirmed facts in brief
     events = db.list_events(lead_id=lead["id"])
     assert any(e["type"] == "message_prepared" for e in events)

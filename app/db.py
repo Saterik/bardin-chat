@@ -856,7 +856,7 @@ class Database:
     def leads_due_followup(self, now: datetime, limit: int = 20) -> list[dict[str, Any]]:
         rows = self.query(
             "SELECT * FROM leads WHERE status = 'first_touch' AND followup_due_at IS NOT NULL "
-            "AND followup_due_at <= ? ORDER BY followup_due_at ASC LIMIT ?",
+            "AND followup_due_at <= ? ORDER BY followup_due_at ASC, id ASC LIMIT ?",
             (to_iso(now), limit),
         )
         return [self._hydrate_lead(r) for r in rows]  # type: ignore[misc]

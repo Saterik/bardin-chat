@@ -275,6 +275,31 @@ def test_followup_not_sent_before_due_and_sent_after(db, settings, niche):
     assert acc["sent_hour"] == 1
 
 
+def test_due_followups_are_ordered_oldest_first(db, settings, niche):
+    outreach, runtime, gate, clock = setup_env(db, settings, niche)
+    due_old = BASE + 24 * 3600
+    due_new = BASE + 40 * 3600
+    first = touch_lead(
+        db, niche, contact_url="https://t.me/old_lead",
+        followup_due_at=to_iso(datetime.fromtimestamp(due_new, tz=timezone.utc)),
+        message_followup=VALID_FOLLOWUP,
+    )
+    second = touch_lead(
+        db, niche, contact_url="https://t.me/older_lead",
+        followup_due_at=to_iso(datetime.fromtimestamp(due_old, tz=timezone.utc)),
+        message_followup=VALID_FOLLOWUP,
+    )
+    clock["now"] = due_new
+    due = db.leads_due_followup(datetime.fromtimestamp(due_new, tz=timezone.utc), limit=10)
+    assert [lead["id"] for lead in due][:2] == [second["id"], first["id"]]
+    # Only the first (oldest) due lead is sent when limit=1.
+    res = outreach.process_due_followups(now=clock["now"], limit=1)
+    assert res["followups_sent"] == 1
+    assert runtime.sent[0]["username"] == "older_lead"
+    assert db.get_lead(second["id"])["status"] == STATUS_FOLLOW_UP
+    assert db.get_lead(first["id"])["status"] == STATUS_FIRST_TOUCH
+
+
 def test_followup_uses_fallback_text_and_generates_via_llm(db, settings, niche):
     from app.messaging import MessageService
 

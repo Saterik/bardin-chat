@@ -146,15 +146,17 @@ class WorkerManager:
             pass
 
     def _scheduler_loop(self) -> None:
-        interval = max(2.0, float(getattr(self.settings, "scheduler_interval", 30.0)))
+        interval = max(2.0, float(getattr(self.settings, "scheduler_interval", 5.0)))
         while not self._scheduler_stop.is_set():
-            if self._scheduler_stop.wait(interval):
-                break
+            # Run an immediate pass on startup (important after restart/48h overdue),
+            # then wait between passes. Due follow-ups are processed oldest-first.
             try:
                 with self._followup_lock:
                     self.services.outreach.process_due_followups(now=time.time(), limit=20)
             except Exception as exc:  # noqa: BLE001
                 self.db.log(None, None, "scheduler_error", f"Ошибка планировщика follow-up: {str(exc)[:200]}", level="warn")
+            if self._scheduler_stop.wait(interval):
+                break
 
     # ------------------------------------------------------------------ start/stop
     def start_session(
@@ -468,6 +470,22 @@ class WorkerManager:
 
         while not hb.stopped and time.time() < deadline:
             connected = bool(svc.runtime.connected_accounts())
+            # 0) Due follow-ups have priority over new first touches (first in queue).
+            try:
+                with self._followup_lock:
+                    fres = svc.outreach.process_due_followups(now=time.time(), limit=20)
+                if fres.get("followups_sent"):
+                    hb.stats["followups_sent"] = hb.stats.get("followups_sent", 0) + int(fres["followups_sent"])
+                    hb.stats["actions"] = hb.stats.get("actions", 0) + 1
+                    hb.beat(force=True)
+                    continue
+                if float(fres.get("wait_seconds") or 0) > 0:
+                    hb.beat(force=True)
+                    if hb.sleep(min(max(float(fres["wait_seconds"]), 1.0), 20.0)):
+                        break
+                    continue
+            except Exception as exc:  # noqa: BLE001
+                self.db.log(session_id, None, "followup_priority_error", f"Ошибка приоритетной обработки follow-up: {str(exc)[:200]}", level="warn")
             # 1) Prepare first messages for analyzed leads of this niche.
             rows = self.db.query(
                 "SELECT id FROM leads WHERE niche_id = ? AND status = 'analyzed' ORDER BY id ASC",
@@ -478,7 +496,7 @@ class WorkerManager:
                 prepared_attempted.add(next_prep)
                 ctx.set_task(
                     f"Подготовь первое персонализированное сообщение для лида #{next_prep} "
-                    "(600–1200 символов, только подтверждённые факты, живой тон)."
+                    "(500–1100 символов, только подтверждённые факты, живой тон без нейрослопа)."
                 )
                 ctx.update_state(last_action=f"Подготовка сообщения для лида #{next_prep}")
                 hb.beat(force=True)
