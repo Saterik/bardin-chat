@@ -187,10 +187,30 @@ def expected_greeting(lead: dict[str, Any]) -> str:
     return f"{first}, добрый день!" if first else "Добрый день!"
 
 
-_GREETING_RE = re.compile(
-    r"^\s*([^,\n]{1,40}),\s*(добрый день|привет|здравствуйте)\s*([!.])?\s*$", re.I
+def greeting_with_smile(lead: dict[str, Any]) -> str:
+    return expected_greeting(lead) + " 🙂"
+
+
+_EMOJI_COUNT_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF]",
+    flags=re.UNICODE,
 )
-_PLAIN_GREETING_RE = re.compile(r"^\s*(добрый день|привет|здравствуйте)[!.]?\s*$", re.I)
+
+
+def _emoji_count(text: str) -> int:
+    return len(_EMOJI_COUNT_RE.findall(text or ""))
+
+
+_GREETING_RE = re.compile(
+    r"^\s*([^,\n]{1,40}),\s*(добрый день|привет|здравствуйте)\s*([!.])?\s*"
+    r"(?:[\U0001F000-\U0001FAFF\U00002600-\U000027BF\uFE0F]\s*)?$",
+    re.I,
+)
+_PLAIN_GREETING_RE = re.compile(
+    r"^\s*(добрый день|привет|здравствуйте)[!.]?\s*"
+    r"(?:[\U0001F000-\U0001FAFF\U00002600-\U000027BF\uFE0F]\s*)?$",
+    re.I,
+)
 _DASHES_RE = re.compile(r"[—–−‒―]")
 _TG_CANAL_RE = re.compile(r"(?i)\b(?:telegram|телеграм|тг)[-\s]?канал(?:а|е|у|ом)?\b")
 _TG_RE = re.compile(r"(?i)\b(?:telegram|телеграм)\b")
@@ -215,7 +235,7 @@ def sanitize_message(text: str, lead: dict[str, Any]) -> str:
     if paras:
         first = paras[0]
         if _GREETING_RE.match(first) or _PLAIN_GREETING_RE.match(first):
-            paras[0] = expected_greeting(lead)
+            paras[0] = greeting_with_smile(lead)
     text = "\n\n".join(paras)
     text = re.sub(r"[ \t]+", " ", text)
     return text
@@ -229,6 +249,8 @@ def _format_problem(text: str) -> str:
         return "пиши «ТГ Канал» вместо Telegram/Телеграм"
     if re.search(r"(?<![\w.@])@[A-Za-z][A-Za-z0-9_]{3,31}", text or ""):
         return "не указывай @ники и названия каналов в сообщении (выглядит как спам)"
+    if _emoji_count(text) > 2:
+        return "не больше 2 эмодзи в сообщении (например 🙂 в приветствии и 🔥 в легенде)"
     return ""
 
 
@@ -236,11 +258,11 @@ def _greeting_problem(text: str, lead: dict[str, Any]) -> str:
     raw = (text or "").strip()
     paras = [p.strip() for p in re.split(r"\n[ \t]*\n", raw) if p.strip()]
     first_para = paras[0] if paras else ""
-    expected = expected_greeting(lead)
+    expected = greeting_with_smile(lead)
     if first_para.strip() != expected:
-        if expected == "Добрый день!":
-            return "приветствие должно быть просто «Добрый день!»: в нике нет обычного имени, псевдоним не используем"
-        return f"приветствие должно быть «{expected}»: имя берём из карточки, псевдоним не используем"
+        if expected == "Добрый день! 🙂":
+            return "приветствие должно быть «Добрый день! 🙂»: в нике нет обычного имени, псевдоним не используем"
+        return f"приветствие должно быть «{expected}»: имя берём из карточки, псевдоним не используем, уместный смайлик 🙂 обязателен"
     return ""
 _TY_RE = re.compile(
     r"(?<![а-яёa-z])(ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|твоего|твоей|твоим|твою|твоих|твоими|твоём|твоем)(?![а-яёa-z])",
@@ -524,28 +546,28 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
     )
     channels = "ТГ Канал и Инсту" if has_insta else "ТГ Канал"
 
-    # 1) Greeting: real name only, pseudonyms/nicknames get «Добрый день!».
-    greeting = expected_greeting(lead)
+    # 1) Greeting: real name only, pseudonyms/nicknames get «Добрый день!», with 🙂.
+    greeting = greeting_with_smile(lead)
 
     # 2) Personal «why I write» story + concrete observation (no water, no template).
     seed = sum(ord(c) for c in (str(lead.get("name") or "") + str(lead.get("tg_username") or "")))
     if informal:
         hooks = [
             "Помогал в твоей нише развиваться одному эксперту с нуля и делал анализ конкурентов, тогда и нашел тебя. "
-            "С тех пор сохранил тебя в заметке и иногда смотрю, что у тебя нового.",
+            "С тех пор сохранил тебя в заметке и иногда смотрю, что у тебя нового. 🔥",
             "Давно слежу за тобой, но как за экспертом: сохранил в заметки, когда делал анализ конкурентов. "
-            "С тех пор периодически смотрю, что у тебя нового.",
+            "С тех пор периодически смотрю, что у тебя нового. 🔥",
             "Давно наблюдаю за твоим проектом: сохранил в заметки, когда изучал конкурентов в твоей нише. "
-            "Иногда смотрю, как ты развиваешься.",
+            "Иногда смотрю, как ты развиваешься. 🔥",
         ]
     else:
         hooks = [
             "Помогал в вашей нише развиваться одному эксперту с нуля и делал анализ конкурентов, тогда и нашел вас. "
-            "С тех пор сохранил вас в заметке и иногда смотрю, что у вас нового.",
+            "С тех пор сохранил вас в заметке и иногда смотрю, что у вас нового. 🔥",
             "Давно слежу за вами, но как за экспертом: сохранил в заметки, когда делал анализ конкурентов. "
-            "С тех пор периодически смотрю, что у вас нового.",
+            "С тех пор периодически смотрю, что у вас нового. 🔥",
             "Давно наблюдаю за вашим проектом: сохранил в заметки, когда изучал конкурентов в вашей нише. "
-            "Иногда смотрю, как вы развиваетесь.",
+            "Иногда смотрю, как вы развиваетесь. 🔥",
         ]
     hook = hooks[seed % len(hooks)]
 
@@ -661,7 +683,7 @@ def fallback_first_message(lead: dict[str, Any]) -> str:
 
 
 def fallback_followup_message(lead: dict[str, Any]) -> str:
-    greeting = expected_greeting(lead)
+    greeting = greeting_with_smile(lead)
     text = (
         f"{greeting}\n\n"
         "Писал вам пару дней назад. Возможно, не заметили сообщение или пропустили.\n\n"
@@ -775,8 +797,10 @@ class MessageService:
         base_task = (
             "Напиши первое персонализированное сообщение эксперту в ТГ Канал в стиле примеров владельца. "
             "Используй только данные ниже, не придумывай факты о лиде. "
-            "Приветствие строго: «Имя, добрый день!» (имя из поля greeting_name), а если поле greeting_name пустое "
-            "(псевдоним, ник, бренд, организация) — просто «Добрый день!». Никогда не используй псевдоним как имя. "
+            "Приветствие строго: «Имя, добрый день! 🙂» (имя из поля greeting_name), а если поле greeting_name пустое "
+            "(псевдоним, ник, бренд, организация) — просто «Добрый день! 🙂». Никогда не используй псевдоним как имя. "
+            "Смайлики только уместные, всего в сообщении не больше 2: 🙂 в приветствии и один 🔥 в легенде "
+            "(«давно наблюдаю за вашим проектом...»), если это звучит естественно. Не рассыпай эмодзи по тексту. "
             "Пиши «ТГ Канал» вместо Telegram/Телеграм, «Инста» вместо Instagram. "
             "Не используй длинные тире (—, –), только обычный дефис или запятую. "
             "Длина 500-1100 символов, целься в 500-750: коротко, живо, без воды. "

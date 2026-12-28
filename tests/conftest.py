@@ -193,7 +193,7 @@ ANALYSIS_JSON = {
 
 def valid_first_message(lead_name: str = "Марк Бартон") -> str:
     first = lead_name.split()[0] if lead_name else ""
-    greeting = f"{first}, добрый день!" if first else "Добрый день!"
+    greeting = f"{first}, добрый день! 🙂" if first else "Добрый день! 🙂"
     text = (
         f"{greeting}\n\n"
         "Помогал в вашей нише развиваться одному эксперту с нуля и делал анализ конкурентов, тогда и нашел вас. "
