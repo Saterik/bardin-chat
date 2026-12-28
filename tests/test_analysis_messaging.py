@@ -215,7 +215,7 @@ def test_validate_first_message_rules():
     many_emoji = valid_first_message().replace("у вас уже есть", "у вас уже есть 😄😂🔥")
     ok, reason = validate_first_message(many_emoji, lead)
     assert not ok and "эмодзи" in reason
-    no_smile = valid_first_message().replace(" 🙂", "", 1)
+    no_smile = valid_first_message().replace("🙂", "", 1)
     ok, reason = validate_first_message(no_smile, lead)
     assert not ok and "🙂" in reason
 
@@ -294,7 +294,7 @@ def test_fallback_messages_are_valid_and_grounded(db, niche):
     assert "Вижу такой же потенциал" in msg2
     assert "с тех пор" in msg2.lower()
     assert "А тут посмотрел" in msg2
-    assert msg2.startswith("Марк, добрый день! 🙂")
+    assert msg2.startswith("Марк, добрый день!🙂")
     assert "🔥" in msg2
     assert __import__("app.messaging", fromlist=["_emoji_count"])._emoji_count(msg2) <= 2
     # No-selling-intent paragraph goes after the case and before the final question.
