@@ -64,6 +64,9 @@ RECIPIENT_ERROR_NAMES = (
     "UsernameInvalidError",
     "PeerIdInvalidError",
     "InputUserDeactivatedError",
+    "YouBlockedUserError",
+    "UserIsBlockedError",
+    "UserBlockedError",
 )
 
 
@@ -331,7 +334,20 @@ class TelegramRuntime:
         except TelegramError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise TelegramTransientError(f"{type(exc).__name__}: {str(exc)[:200]}") from exc
+            err_name = type(exc).__name__
+            err_text = str(exc)
+            upper = f"{err_name} {err_text}".upper()
+            if (
+                "PAYMENT_REQUIRED" in upper
+                or "ALLOW_PAYMENT_REQUIRED" in upper
+                or "YOU BLOCKED THIS USER" in upper
+                or "USER IS BLOCKED" in upper
+                or err_name in {"YouBlockedUserError", "UserIsBlockedError", "UserBlockedError"}
+            ):
+                raise TelegramRecipientError(
+                    f"Получатель @{username} недоступен: {err_name}: {err_text[:180]}"
+                ) from exc
+            raise TelegramTransientError(f"{err_name}: {err_text[:200]}") from exc
 
     def send_message(self, account_name: str, username: str, text: str, timeout: float = 90.0) -> dict[str, Any]:
         if account_name not in self.connected_accounts():

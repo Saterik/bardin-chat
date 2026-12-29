@@ -241,15 +241,18 @@ def classify_url(url: str) -> tuple[str, str]:
     return "website", url
 
 
-_NON_EXPERT_ORG_RE = re.compile(
-    r"(?i)(?:\bбанк\b|\bбанка\b|\bбанком\b|сбербанк|сбербанк|сбер\b|альфа[- ]?банк|альфа[- ]?инвест|"
+_NON_EXPERT_STRONG_RE = re.compile(
+    r"(?i)(?:\bбанк\b|\bбанка\b|\bбанком\b|сбербанк|сбер\b|альфа[- ]?банк|альфа[- ]?инвест|"
     r"alfa[- ]?bank|alfa[- ]?capital|втб\b|тинькофф|т[- ]?банк|газпромбанк|росбанк|промсвязьбанк|\bпсб\b|"
     r"совкомбанк|райффайзен|россельхозбанк|московский кредитный банк|\bмкб\b|открытие брокер|\bброкер\b|"
     r"управляющая компания|инвестиционная компания|финансовая компания|страховая компания|"
     r"микрофинансовая|ломбард|биржа|мосбиржа|moex|\bбкс\b|\bфинам\b|\bатон\b|арсагера|доходъ|"
     r"кит финанс|\bвелес\b|\bцерера\b|лермонтов|холдинг|корпорац|\bпао\b|\bоао\b|\bзао\b|\bооо\b|\bао\b|"
-    r"группа компаний|\bгк\b|министерство|ведомство|администрация|правительство|"
-    r"\bинститут\b|\bуниверситет\b|\bакадемия\b|\bассоциация\b|\bпалата\b)",
+    r"группа компаний|\bгк\b|министерство|ведомство|администрация|правительство)",
+)
+_NON_EXPERT_PREFIX_RE = re.compile(
+    r"(?i)^\s*(?:институт|университет|академия|ассоциация|палата|фонд|министерство|ведомство|"
+    r"администрация|правительство|школа|онлайн[- ]школа|учебный центр|центр)\b",
 )
 
 
@@ -272,7 +275,13 @@ def is_non_expert_organization(lead: dict[str, Any]) -> bool:
     text = " ".join(p for p in parts if p).strip()
     if not text:
         return False
-    return bool(_NON_EXPERT_ORG_RE.search(text))
+    if _NON_EXPERT_STRONG_RE.search(text):
+        return True
+    # Weak org markers (institute/university/academy) only if the card/title itself
+    # starts with them: «Артём Тарасов | Трейдинг Академия» is a person, not an org.
+    lead_name = str(lead.get("name") or "").strip()
+    tme_title = str(tme.get("title") or "").strip() if tme else ""
+    return bool(_NON_EXPERT_PREFIX_RE.match(lead_name) or _NON_EXPERT_PREFIX_RE.match(tme_title))
 
 
 def extract_prices(text: str | None) -> list[str]:

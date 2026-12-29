@@ -64,6 +64,15 @@ class FakeErrors:
     class PeerIdInvalidError(Exception):
         pass
 
+    class YouBlockedUserError(Exception):
+        pass
+
+    class UserIsBlockedError(Exception):
+        pass
+
+    class ForbiddenError(Exception):
+        pass
+
 
 class FakeEvents:
     @staticmethod
@@ -131,6 +140,12 @@ def make_fake_telethon():
                 raise FakeErrors.PeerFloodError("account limited")
             if text == "forbidden":
                 raise FakeErrors.ChatWriteForbiddenError("blocked")
+            if text == "blocked_by_me":
+                raise FakeErrors.YouBlockedUserError("You blocked this user (caused by SendMessageRequest)")
+            if text == "payment_required":
+                raise FakeErrors.ForbiddenError(
+                    "RPCError 403: ALLOW_PAYMENT_REQUIRED_35000 (caused by SendMessageRequest)"
+                )
             self.sent.append((entity.id, text))
             return types.SimpleNamespace(id=777)
 
@@ -213,6 +228,11 @@ def test_login_send_listen_and_errors(tmp_path, monkeypatch):
             rt.send_message("main", "mark_barton", "ban")
         with pytest.raises(TelegramAccountError):
             rt.send_message("main", "mark_barton", "forbidden")
+        # Permanent recipient-side errors must not be treated as transient retries.
+        with pytest.raises(TelegramRecipientError):
+            rt.send_message("main", "mark_barton", "blocked_by_me")
+        with pytest.raises(TelegramRecipientError):
+            rt.send_message("main", "mark_barton", "payment_required")
         with pytest.raises(TelegramNotConfigured):
             rt.send_message("other", "x", "y")
 

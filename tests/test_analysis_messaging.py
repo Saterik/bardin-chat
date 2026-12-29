@@ -336,6 +336,8 @@ def test_non_expert_organizations_are_filtered(db, settings, niche):
     assert is_non_expert_organization({"name": "Открытие Брокер"}) is True
     assert is_non_expert_organization({"name": "Кирилл Стулов | Инвестиции в недвижимость"}) is False
     assert is_non_expert_organization({"name": "Психолог Марк Бартон"}) is False
+    assert is_non_expert_organization({"name": "Артём Тарасов | Трейдинг Академия"}) is False
+    assert is_non_expert_organization({"name": "Университет практической психологии"}) is True
 
     session = make_session(db, niche["id"])
     bank = make_lead(db, niche, session_id=session["id"], name="Альфа-Инвестиции", status="new")
